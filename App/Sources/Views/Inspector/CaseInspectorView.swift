@@ -275,7 +275,36 @@ public struct CaseInspectorView: View {
         )
 
         return InspectorSectionCard(title: "違規地點", systemImage: "mappin.and.ellipse") {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 10) {
+                Button {
+                    isShowingMapPicker = true
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "mappin.and.ellipse")
+                            .font(.system(size: 18, weight: .semibold))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("地圖放針選點")
+                                .font(.subheadline.weight(.semibold))
+                            Text("點選地圖自動帶出行政區、分局與地址")
+                                .font(.caption2)
+                                .opacity(0.88)
+                        }
+                        Spacer(minLength: 4)
+                        Text("⌘M")
+                            .font(.caption2.monospaced().weight(.semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(.white.opacity(0.22), in: RoundedRectangle(cornerRadius: 4))
+                    }
+                    .padding(.vertical, 5)
+                    .padding(.horizontal, 4)
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .keyboardShortcut("m", modifiers: .command)
+                .help("開啟地圖選點視窗，點擊地圖自動帶入行政區、分局與門牌 (⌘M)")
+
                 if !locationPresets.isEmpty || !recentAddresses.isEmpty {
                     HStack(spacing: 8) {
                         if !locationPresets.isEmpty {
@@ -373,16 +402,6 @@ public struct CaseInspectorView: View {
                         }
 
                     HStack(spacing: 6) {
-                        Button {
-                            isShowingMapPicker = true
-                        } label: {
-                            Text("📍 地圖選點")
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .keyboardShortcut("m", modifiers: .command)
-                        .help("開啟地圖選點視窗 (⌘M)")
-
                         Button("改為路口") {
                             violationCase.address = LocationResolver.convertToIntersectionDraft(
                                 from: violationCase.address
