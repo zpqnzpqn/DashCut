@@ -32,8 +32,9 @@ struct VideoTimelineView: View {
     @State private var loupeZoomFactor: CGFloat = 3.0
     @State private var hoverLocation: CGPoint?
 
-    private static let canvasBackground = Color(red: 0.078, green: 0.078, blue: 0.086) // #141416
-    private static let panelBackground = Color(red: 0.110, green: 0.110, blue: 0.122)  // #1C1C1F
+    private static let canvasBackground = Color(nsColor: .underPageBackgroundColor)
+    private static let panelBackground = Color(nsColor: .controlBackgroundColor)
+    private static let filmstripBackground = Color(nsColor: .windowBackgroundColor)
     private static let loupeSize = CGSize(width: 216, height: 156)
 
     init(
@@ -84,22 +85,19 @@ struct VideoTimelineView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             Divider()
-                .overlay(Color.white.opacity(0.08))
 
             scrubberSection
                 .background(Self.panelBackground)
 
             Divider()
-                .overlay(Color.white.opacity(0.08))
 
             transportBarSection
                 .background(Self.panelBackground)
 
             Divider()
-                .overlay(Color.white.opacity(0.08))
 
             filmstripSection
-                .background(Color(red: 0.094, green: 0.094, blue: 0.106))
+                .background(Self.filmstripBackground)
         }
         .background(Self.canvasBackground)
         .onAppear {
@@ -149,7 +147,8 @@ struct VideoTimelineView: View {
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)
-                                .background(.black.opacity(0.72), in: Capsule())
+                                .background(Color.black.opacity(0.65), in: Capsule())
+                                .environment(\.colorScheme, .dark)
                             }
 
                             timecodeBadge
@@ -165,7 +164,7 @@ struct VideoTimelineView: View {
                             .foregroundStyle(.white.opacity(0.92))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
-                            .background(.black.opacity(0.74), in: Capsule())
+                            .background(Color.black.opacity(0.65), in: Capsule())
                             .overlay(
                                 Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 1)
                             )
@@ -225,22 +224,22 @@ struct VideoTimelineView: View {
             VStack(spacing: 18) {
                 ZStack {
                     Circle()
-                        .fill(Color.white.opacity(0.06))
+                        .fill(Color.primary.opacity(0.06))
                         .frame(width: 72, height: 72)
 
                     Image(systemName: "film.stack")
                         .font(.system(size: 30, weight: .regular))
-                        .foregroundStyle(.white.opacity(0.82))
+                        .foregroundStyle(.secondary)
                 }
 
                 VStack(spacing: 6) {
                     Text("尚未匯入行車記錄器影片")
                         .font(.title3.weight(.semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.primary)
 
                     Text("支援多段檔案自動串接時間軸，精準逐格檢視車牌並擷取舉證畫面")
                         .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.62))
+                        .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                 }
 
@@ -257,12 +256,12 @@ struct VideoTimelineView: View {
             .frame(maxWidth: 480)
             .background(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(Color.white.opacity(0.03))
+                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.65))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .strokeBorder(
-                        Color.white.opacity(0.16),
+                        Color(nsColor: .separatorColor),
                         style: StrokeStyle(lineWidth: 1.25, dash: [7, 6])
                     )
             )
@@ -305,7 +304,7 @@ struct VideoTimelineView: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
-        .background(.black.opacity(0.66), in: Capsule())
+        .background(Color.black.opacity(0.65), in: Capsule())
     }
 
     private var timecodeBadge: some View {
@@ -321,7 +320,7 @@ struct VideoTimelineView: View {
         .monospacedDigit()
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
-        .background(.black.opacity(0.66), in: Capsule())
+        .background(Color.black.opacity(0.65), in: Capsule())
     }
 
     private func fittedVideoRect(in containerSize: CGSize) -> CGRect {
@@ -646,6 +645,7 @@ struct VideoTimelineView: View {
 @MainActor
 private struct TimelinePlayerCanvas: NSViewRepresentable {
     let player: AVPlayer
+    @Environment(\.colorScheme) private var colorScheme
 
     func makeNSView(context: Context) -> AVPlayerView {
         let view = AVPlayerView()
@@ -654,7 +654,7 @@ private struct TimelinePlayerCanvas: NSViewRepresentable {
         view.allowsPictureInPicturePlayback = false
         view.updatesNowPlayingInfoCenter = false
         view.wantsLayer = true
-        view.layer?.backgroundColor = CGColor(red: 0.078, green: 0.078, blue: 0.086, alpha: 1.0)
+        applyAdaptiveBackground(to: view)
         view.player = player
         return view
     }
@@ -662,6 +662,14 @@ private struct TimelinePlayerCanvas: NSViewRepresentable {
     func updateNSView(_ nsView: AVPlayerView, context: Context) {
         if nsView.player !== player {
             nsView.player = player
+        }
+        _ = colorScheme
+        applyAdaptiveBackground(to: nsView)
+    }
+
+    private func applyAdaptiveBackground(to view: AVPlayerView) {
+        view.effectiveAppearance.performAsCurrentDrawingAppearance {
+            view.layer?.backgroundColor = NSColor.underPageBackgroundColor.cgColor
         }
     }
 }
@@ -713,7 +721,7 @@ private struct DualHandleTrimScrubber: View {
                 // 2. Dimmed excluded regions outside [trimStart, trimEnd]
                 if startFraction > 0 {
                     Rectangle()
-                        .fill(Color.black.opacity(0.56))
+                        .fill(Color(nsColor: .controlBackgroundColor).opacity(0.62))
                         .frame(width: startFraction * trackWidth, height: trackHeight)
                         .clipShape(
                             UnevenRoundedRectangle(
@@ -730,7 +738,7 @@ private struct DualHandleTrimScrubber: View {
                 if endFraction < 1 {
                     let trailingWidth = (1 - endFraction) * trackWidth
                     Rectangle()
-                        .fill(Color.black.opacity(0.56))
+                        .fill(Color(nsColor: .controlBackgroundColor).opacity(0.62))
                         .frame(width: trailingWidth, height: trackHeight)
                         .clipShape(
                             UnevenRoundedRectangle(
@@ -768,7 +776,7 @@ private struct DualHandleTrimScrubber: View {
                     let frac = clampedFraction(frame.timestampSeconds / safeDuration)
                     let markerX = handleWidth + frac * trackWidth
                     Rectangle()
-                        .fill(Color.yellow)
+                        .fill(Color.orange)
                         .frame(width: 5, height: 5)
                         .rotationEffect(.degrees(45))
                         .position(x: markerX, y: geometry.size.height / 2.0 + trackHeight / 2.0 - 4)
@@ -826,13 +834,13 @@ private struct DualHandleTrimScrubber: View {
                 // 8. Playhead needle
                 VStack(spacing: 0) {
                     RoundedRectangle(cornerRadius: 2, style: .continuous)
-                        .fill(Color.white)
+                        .fill(Color.primary)
                         .frame(width: 8, height: 6)
                     Rectangle()
-                        .fill(Color.white)
+                        .fill(Color.primary)
                         .frame(width: 2, height: trackHeight + 4)
                 }
-                .shadow(color: .black.opacity(0.6), radius: 2, x: 0, y: 1)
+                .shadow(color: .black.opacity(0.25), radius: 1.5, x: 0, y: 1)
                 .position(x: playheadX, y: geometry.size.height / 2.0 - 1)
                 .allowsHitTesting(false)
             }
@@ -842,7 +850,7 @@ private struct DualHandleTrimScrubber: View {
 
     private func clipTrackBackground(mapper: TimelineMapper, trackWidth: CGFloat) -> some View {
         ZStack(alignment: .leading) {
-            Color(red: 0.16, green: 0.16, blue: 0.18)
+            Color.primary.opacity(0.08)
 
             ForEach(Array(clips.enumerated()), id: \.element.id) { index, _ in
                 if let range = mapper.clipRange(forClipIndex: index) {
@@ -854,20 +862,20 @@ private struct DualHandleTrimScrubber: View {
                         Rectangle()
                             .fill(
                                 index.isMultiple(of: 2)
-                                    ? Color(red: 0.18, green: 0.19, blue: 0.22)
-                                    : Color(red: 0.22, green: 0.23, blue: 0.27)
+                                    ? Color.primary.opacity(0.09)
+                                    : Color.primary.opacity(0.15)
                             )
 
                         if segWidth >= 34 {
                             Text("#\(index + 1)")
                                 .font(.system(size: 9, weight: .medium, design: .monospaced))
-                                .foregroundStyle(.white.opacity(0.45))
+                                .foregroundStyle(.secondary)
                                 .padding(.leading, 5)
                         }
 
                         if index > 0 {
                             Rectangle()
-                                .fill(Color.white.opacity(0.32))
+                                .fill(Color(nsColor: .separatorColor))
                                 .frame(width: 1)
                         }
                     }
@@ -919,7 +927,7 @@ private struct CapturedFrameThumbnailCard: View {
     var body: some View {
         Button(action: onSelect) {
             ZStack {
-                Color(red: 0.14, green: 0.14, blue: 0.16)
+                Color(nsColor: .underPageBackgroundColor)
 
                 if let thumbnail {
                     Image(decorative: thumbnail, scale: 1.0)
@@ -928,7 +936,7 @@ private struct CapturedFrameThumbnailCard: View {
                 } else {
                     Image(systemName: "photo")
                         .font(.title3)
-                        .foregroundStyle(.white.opacity(0.3))
+                        .foregroundStyle(.tertiary)
                 }
 
                 // Top-left index & top-right edit indicator
@@ -939,7 +947,7 @@ private struct CapturedFrameThumbnailCard: View {
                             .foregroundStyle(.white)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 2)
-                            .background(.black.opacity(0.7), in: Capsule())
+                            .background(Color.black.opacity(0.65), in: Capsule())
 
                         Spacer()
 
@@ -961,7 +969,7 @@ private struct CapturedFrameThumbnailCard: View {
                             .foregroundStyle(.white)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 2)
-                            .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                     }
                 }
                 .padding(5)
@@ -971,11 +979,11 @@ private struct CapturedFrameThumbnailCard: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(
-                        isHovering ? Color.accentColor : Color.white.opacity(0.16),
+                        isHovering ? Color.accentColor : Color(nsColor: .separatorColor),
                         lineWidth: isHovering ? 2 : 1
                     )
             )
-            .shadow(color: .black.opacity(isHovering ? 0.45 : 0.2), radius: isHovering ? 6 : 2, y: 2)
+            .shadow(color: .black.opacity(isHovering ? 0.35 : 0.12), radius: isHovering ? 6 : 2, y: 2)
         }
         .buttonStyle(.plain)
         .onHover { hovering in

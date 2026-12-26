@@ -110,6 +110,123 @@ enum CanvasLayoutMath {
         let clampedY = min(max(rect.y + deltaY, 0.0), max(0.0, 1.0 - rect.height))
         return NormalizedRect(x: clampedX, y: clampedY, width: rect.width, height: rect.height)
     }
+
+    /// Computes a target callout rect scaled proportionally from `newSource`,
+    /// preserving the exact aspect ratio `w / h == newSource.width / newSource.height`,
+    /// centered on `previousTarget` and clamped inside `[0, 1]`.
+    static func syncedTargetRect(
+        for newSource: NormalizedRect,
+        previousTarget: NormalizedRect,
+        scale: Double
+    ) -> NormalizedRect {
+        let safeSourceW = max(newSource.width, 0.0001)
+        let safeSourceH = max(newSource.height, 0.0001)
+        let safeScale = max(scale, 0.1)
+
+        var w = safeSourceW * safeScale
+        var h = safeSourceH * safeScale
+
+        let maxExtent = 0.92
+        if w > maxExtent || h > maxExtent {
+            let factor = min(maxExtent / w, maxExtent / h)
+            w *= factor
+            h *= factor
+        }
+
+        let clampedX = min(max(previousTarget.midX - w / 2.0, 0.0), max(0.0, 1.0 - w))
+        let clampedY = min(max(previousTarget.midY - h / 2.0, 0.0), max(0.0, 1.0 - h))
+        return NormalizedRect(x: clampedX, y: clampedY, width: w, height: h)
+    }
+
+    /// Resizes `initial` from `corner` while anchoring the opposite corner and
+    /// strictly maintaining `newW / newH == aspectRatio` inside `[0, 1]`.
+    static func aspectLockedResizedRect(
+        initial: NormalizedRect,
+        corner: ResizeCorner,
+        deltaX: Double,
+        deltaY: Double,
+        aspectRatio: Double,
+        minWidth: Double
+    ) -> NormalizedRect {
+        let safeAspect = max(aspectRatio, 0.01)
+
+        let anchorX: Double
+        let anchorY: Double
+        let signX: Double
+        let signY: Double
+        let availW: Double
+        let availH: Double
+
+        switch corner {
+        case .topLeft:
+            anchorX = initial.maxX
+            anchorY = initial.maxY
+            signX = -1.0
+            signY = -1.0
+            availW = anchorX
+            availH = anchorY
+        case .topRight:
+            anchorX = initial.minX
+            anchorY = initial.maxY
+            signX = 1.0
+            signY = -1.0
+            availW = 1.0 - anchorX
+            availH = anchorY
+        case .bottomLeft:
+            anchorX = initial.maxX
+            anchorY = initial.minY
+            signX = -1.0
+            signY = 1.0
+            availW = anchorX
+            availH = 1.0 - anchorY
+        case .bottomRight:
+            anchorX = initial.minX
+            anchorY = initial.minY
+            signX = 1.0
+            signY = 1.0
+            availW = 1.0 - anchorX
+            availH = 1.0 - anchorY
+        }
+
+        // Project drag delta onto the unit vector along the aspect-locked outward diagonal.
+        let diagLength = hypot(safeAspect, 1.0)
+        let unitX = (signX * safeAspect) / diagLength
+        let unitY = signY / diagLength
+        let projection = deltaX * unitX + deltaY * unitY
+        let deltaW = projection * (safeAspect / diagLength)
+
+        let maxW = max(min(availW, availH * safeAspect), 0.0001)
+        let minHeightWidth = 0.02 * safeAspect
+        let effectiveMinW = min(max(minWidth, minHeightWidth), maxW)
+
+        let desiredW = initial.width + deltaW
+        let clampedW = min(max(desiredW, effectiveMinW), maxW)
+        let clampedH = clampedW / safeAspect
+
+        let originX: Double
+        let originY: Double
+        switch corner {
+        case .topLeft:
+            originX = anchorX - clampedW
+            originY = anchorY - clampedH
+        case .topRight:
+            originX = anchorX
+            originY = anchorY - clampedH
+        case .bottomLeft:
+            originX = anchorX - clampedW
+            originY = anchorY
+        case .bottomRight:
+            originX = anchorX
+            originY = anchorY
+        }
+
+        return NormalizedRect(
+            x: min(max(originX, 0.0), max(0.0, 1.0 - clampedW)),
+            y: min(max(originY, 0.0), max(0.0, 1.0 - clampedH)),
+            width: clampedW,
+            height: clampedH
+        )
+    }
 }
 
 // MARK: - Crop Scrim Shape

@@ -16,9 +16,9 @@ public struct AnnotationCanvasView: View {
     public let onUndo: () -> Void
     public let onRedo: () -> Void
 
-    private static let canvasBackground = Color(red: 0.078, green: 0.078, blue: 0.086)
-    private static let toolbarBackground = Color(red: 0.11, green: 0.11, blue: 0.125)
-    private static let inspectorBackground = Color(red: 0.135, green: 0.135, blue: 0.155)
+    private static let canvasBackground = Color(nsColor: .underPageBackgroundColor)
+    private static let toolbarBackground = Color(nsColor: .windowBackgroundColor)
+    private static let inspectorBackground = Color(nsColor: .controlBackgroundColor)
     private static let canvasCoordinateSpace = "DashCutAnnotationCanvasSpace"
 
     @State private var selection: CanvasSelection?
@@ -29,6 +29,7 @@ public struct AnnotationCanvasView: View {
     // Snapshots captured at drag start so normalized deltas never drift or jitter.
     @State private var dragStartRect: NormalizedRect?
     @State private var dragStartPoints: (start: NormalizedPoint, end: NormalizedPoint)?
+    @State private var dragStartCalloutPair: (source: NormalizedRect, target: NormalizedRect)?
 
     public init(
         frame: CapturedFrame?,
@@ -79,6 +80,7 @@ public struct AnnotationCanvasView: View {
             calloutDraftRect = nil
             dragStartRect = nil
             dragStartPoints = nil
+            dragStartCalloutPair = nil
         }
         .onChange(of: editState) { _, newValue in
             validateSelection(against: newValue)
@@ -208,7 +210,7 @@ public struct AnnotationCanvasView: View {
         .background(Self.toolbarBackground)
         .overlay(alignment: .bottom) {
             Rectangle()
-                .fill(Color.white.opacity(0.08))
+                .fill(Color(nsColor: .separatorColor))
                 .frame(height: 1)
         }
     }
@@ -295,7 +297,7 @@ public struct AnnotationCanvasView: View {
         .background(Self.inspectorBackground)
         .overlay(alignment: .bottom) {
             Rectangle()
-                .fill(Color.white.opacity(0.08))
+                .fill(Color(nsColor: .separatorColor))
                 .frame(height: 1)
         }
     }
@@ -410,12 +412,16 @@ public struct AnnotationCanvasView: View {
                         .frame(width: 16, height: 16)
                         .overlay {
                             Circle()
-                                .strokeBorder(
-                                    selectedColor == color ? Color.white : Color.white.opacity(0.25),
-                                    lineWidth: selectedColor == color ? 2.5 : 1
-                                )
+                                .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
                         }
-                        .shadow(color: .black.opacity(0.45), radius: 1, x: 0, y: 1)
+                        .padding(2)
+                        .overlay {
+                            if selectedColor == color {
+                                Circle()
+                                    .strokeBorder(Color.primary, lineWidth: 1.5)
+                            }
+                        }
+                        .shadow(color: .black.opacity(0.18), radius: 1, x: 0, y: 0.5)
                 }
                 .buttonStyle(.plain)
                 .help(color.localizedName)
@@ -501,7 +507,7 @@ public struct AnnotationCanvasView: View {
                     }
                     .frame(width: fittedRect.width, height: fittedRect.height, alignment: .topLeading)
                     .offset(x: fittedRect.minX, y: fittedRect.minY)
-                    .shadow(color: .black.opacity(0.55), radius: 12, x: 0, y: 4)
+                    .shadow(color: .black.opacity(0.32), radius: 10, x: 0, y: 4)
                 }
                 .coordinateSpace(name: Self.canvasCoordinateSpace)
             } else {
@@ -600,21 +606,16 @@ public struct AnnotationCanvasView: View {
                 .offset(x: sourcePixelRect.minX, y: sourcePixelRect.minY)
 
             if isSelected {
-                cornerResizeHandles(
+                calloutSourceResizeHandles(
+                    calloutID: callout.id,
+                    index: index,
                     pixelRect: sourcePixelRect,
                     accentColor: strokeColor,
-                    canvasSize: canvasSize,
-                    minSize: 0.025,
-                    onStartSelect: { selection = .callout(callout.id) },
-                    currentRect: { editState.callouts.indices.contains(index) ? editState.callouts[index].sourceRect : callout.sourceRect },
-                    updateRect: { newRect in
-                        guard editState.callouts.indices.contains(index) else { return }
-                        editState.callouts[index].sourceRect = newRect
-                    }
+                    canvasSize: canvasSize
                 )
             }
 
-            // Target Magnified Bubble (independently draggable & resizable)
+            // Target Magnified Bubble (independently draggable & aspect-locked resizable)
             MagnifierBubbleContentView(
                 sourceCGImage: sourceCGImage,
                 sourceRect: callout.sourceRect,
@@ -646,17 +647,12 @@ public struct AnnotationCanvasView: View {
             .offset(x: targetPixelRect.minX, y: targetPixelRect.minY)
 
             if isSelected {
-                cornerResizeHandles(
+                calloutTargetResizeHandles(
+                    calloutID: callout.id,
+                    index: index,
                     pixelRect: targetPixelRect,
                     accentColor: strokeColor,
-                    canvasSize: canvasSize,
-                    minSize: 0.08,
-                    onStartSelect: { selection = .callout(callout.id) },
-                    currentRect: { editState.callouts.indices.contains(index) ? editState.callouts[index].targetRect : callout.targetRect },
-                    updateRect: { newRect in
-                        guard editState.callouts.indices.contains(index) else { return }
-                        editState.callouts[index].targetRect = newRect
-                    }
+                    canvasSize: canvasSize
                 )
             }
         }
@@ -1060,6 +1056,98 @@ public struct AnnotationCanvasView: View {
     // MARK: - Shared Corner Handles & Gestures
 
     @ViewBuilder
+    private func calloutSourceResizeHandles(
+        calloutID: UUID,
+        index: Int,
+        pixelRect: CGRect,
+        accentColor: Color,
+        canvasSize: CGSize
+    ) -> some View {
+        ForEach(ResizeCorner.allCases, id: \.self) { corner in
+            let handlePoint = cornerPosition(for: corner, in: pixelRect)
+            ResizeHandleView(accentColor: accentColor)
+                .gesture(
+                    DragGesture(minimumDistance: 1, coordinateSpace: .named(Self.canvasCoordinateSpace))
+                        .onChanged { value in
+                            guard canvasSize.width > 0, canvasSize.height > 0,
+                                  editState.callouts.indices.contains(index) else { return }
+                            if dragStartCalloutPair == nil {
+                                selection = .callout(calloutID)
+                                let current = editState.callouts[index]
+                                dragStartCalloutPair = (current.sourceRect, current.targetRect)
+                            }
+                            guard let initial = dragStartCalloutPair else { return }
+                            let dx = Double(value.translation.width / canvasSize.width)
+                            let dy = Double(value.translation.height / canvasSize.height)
+                            let resizedSource = corner.resized(
+                                rect: initial.source,
+                                deltaX: dx,
+                                deltaY: dy,
+                                minSize: 0.025
+                            )
+                            let scale = min(max(initial.target.width / max(initial.source.width, 0.001), 1.2), 5.0)
+                            editState.callouts[index].sourceRect = resizedSource
+                            editState.callouts[index].targetRect = CanvasLayoutMath.syncedTargetRect(
+                                for: resizedSource,
+                                previousTarget: initial.target,
+                                scale: scale
+                            )
+                        }
+                        .onEnded { _ in
+                            dragStartCalloutPair = nil
+                            onCommitEdit(editState)
+                        }
+                )
+                .offset(x: handlePoint.x - 12, y: handlePoint.y - 12)
+        }
+    }
+
+    @ViewBuilder
+    private func calloutTargetResizeHandles(
+        calloutID: UUID,
+        index: Int,
+        pixelRect: CGRect,
+        accentColor: Color,
+        canvasSize: CGSize
+    ) -> some View {
+        ForEach(ResizeCorner.allCases, id: \.self) { corner in
+            let handlePoint = cornerPosition(for: corner, in: pixelRect)
+            ResizeHandleView(accentColor: accentColor)
+                .gesture(
+                    DragGesture(minimumDistance: 1, coordinateSpace: .named(Self.canvasCoordinateSpace))
+                        .onChanged { value in
+                            guard canvasSize.width > 0, canvasSize.height > 0,
+                                  editState.callouts.indices.contains(index) else { return }
+                            if dragStartCalloutPair == nil {
+                                selection = .callout(calloutID)
+                                let current = editState.callouts[index]
+                                dragStartCalloutPair = (current.sourceRect, current.targetRect)
+                            }
+                            guard let initial = dragStartCalloutPair else { return }
+                            let dx = Double(value.translation.width / canvasSize.width)
+                            let dy = Double(value.translation.height / canvasSize.height)
+                            let aspectRatio = initial.source.width / max(initial.source.height, 0.0001)
+                            let minWidth = max(0.08, initial.source.width * 1.1)
+                            let resizedTarget = CanvasLayoutMath.aspectLockedResizedRect(
+                                initial: initial.target,
+                                corner: corner,
+                                deltaX: dx,
+                                deltaY: dy,
+                                aspectRatio: aspectRatio,
+                                minWidth: minWidth
+                            )
+                            editState.callouts[index].targetRect = resizedTarget
+                        }
+                        .onEnded { _ in
+                            dragStartCalloutPair = nil
+                            onCommitEdit(editState)
+                        }
+                )
+                .offset(x: handlePoint.x - 12, y: handlePoint.y - 12)
+        }
+    }
+
+    @ViewBuilder
     private func cornerResizeHandles(
         pixelRect: CGRect,
         accentColor: Color,
@@ -1244,8 +1332,23 @@ public struct AnnotationCanvasView: View {
     }
 
     private func smartTargetRect(for sourceRect: NormalizedRect) -> NormalizedRect {
-        let targetWidth = min(max(sourceRect.width * 2.4, 0.26), 0.52)
-        let targetHeight = min(max(sourceRect.height * 2.4, 0.15), 0.34)
+        let safeSourceW = max(sourceRect.width, 0.0001)
+        let safeSourceH = max(sourceRect.height, 0.0001)
+
+        // Uniform scale factor strictly preserving targetW / targetH == sourceRect.width / sourceRect.height
+        var scale = 2.4
+        let maxW = 0.56
+        let maxH = 0.44
+        if safeSourceW * scale > maxW || safeSourceH * scale > maxH {
+            scale = min(maxW / safeSourceW, maxH / safeSourceH)
+        }
+        let maxExtent = 0.92
+        if safeSourceW * scale > maxExtent || safeSourceH * scale > maxExtent {
+            scale = min(maxExtent / safeSourceW, maxExtent / safeSourceH)
+        }
+
+        let targetWidth = safeSourceW * scale
+        let targetHeight = safeSourceH * scale
         let gap = 0.06
         let margin = 0.02
 
@@ -1269,7 +1372,7 @@ public struct AnnotationCanvasView: View {
             if spaceAbove >= spaceBelow {
                 targetY = max(0.0, preferredAboveY)
             } else {
-                targetY = min(1.0 - targetHeight, preferredBelowY)
+                targetY = min(max(0.0, 1.0 - targetHeight), preferredBelowY)
             }
         }
 
