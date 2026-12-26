@@ -1,0 +1,38 @@
+name: DashCut
+options:
+  bundleIdPrefix: com.zpqnzpqn
+  deploymentTarget:
+    macOS: "14.0"
+  xcodeVersion: "16.0"
+
+packages:
+  DashCutCore:
+    path: Packages/DashCutCore
+
+targets:
+  DashCut:
+    type: application
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: App/Sources
+      - path: App/Resources
+    dependencies:
+      - package: DashCutCore
+        product: DashCutCore
+    entitlements:
+      path: App/Resources/DashCut.entitlements
+    info:
+      path: App/Resources/Info.plist
+    settings:
+      base:
+        PRODUCT_NAME: DashCut
+        PRODUCT_BUNDLE_IDENTIFIER: com.zpqnzpqn.DashCut
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        MACOSX_DEPLOYMENT_TARGET: "14.0"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        COMBINE_HIDPI_IMAGES: YES
+        ENABLE_HARDENED_RUNTIME: YES
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"

@@ -1,0 +1,23 @@
+# Swift Package Manager & Build Artifacts
+.build/
+.swiftpm/
+DerivedData/
+build/
+tmp/
+
+# Xcode User Data (keep DashCut.xcodeproj tracked)
+*.xcuserstate
+xcuserdata/
+*.xcscmblueprint
+*.xccheckout
+*.moved-aside
+
+# macOS System Files
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Logs & Temporary Exports
+*.log
+*.tmp

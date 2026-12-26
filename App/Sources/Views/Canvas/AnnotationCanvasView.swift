@@ -1,0 +1,1281 @@
+import AppKit
+import CoreGraphics
+import DashCutCore
+import SwiftUI
+
+/// Pure SwiftUI interactive image annotation editor for captured dashcam frames.
+@MainActor
+public struct AnnotationCanvasView: View {
+    public let frame: CapturedFrame?
+    public let sourceImage: NSImage?
+    @Binding public var editState: ImageEditState
+    public let canUndo: Bool
+    public let canRedo: Bool
+    public let timestampPreviewText: String?
+    public let onCommitEdit: (ImageEditState) -> Void
+    public let onUndo: () -> Void
+    public let onRedo: () -> Void
+
+    private static let canvasBackground = Color(red: 0.078, green: 0.078, blue: 0.086)
+    private static let toolbarBackground = Color(red: 0.11, green: 0.11, blue: 0.125)
+    private static let inspectorBackground = Color(red: 0.135, green: 0.135, blue: 0.155)
+    private static let canvasCoordinateSpace = "DashCutAnnotationCanvasSpace"
+
+    @State private var selection: CanvasSelection?
+    @State private var isCropMode: Bool = false
+
+    // Snapshots captured at drag start so normalized deltas never drift or jitter.
+    @State private var dragStartRect: NormalizedRect?
+    @State private var dragStartPoints: (start: NormalizedPoint, end: NormalizedPoint)?
+
+    public init(
+        frame: CapturedFrame?,
+        sourceImage: NSImage?,
+        editState: Binding<ImageEditState>,
+        canUndo: Bool,
+        canRedo: Bool,
+        timestampPreviewText: String? = nil,
+        onCommitEdit: @escaping (ImageEditState) -> Void,
+        onUndo: @escaping () -> Void,
+        onRedo: @escaping () -> Void
+    ) {
+        self.frame = frame
+        self.sourceImage = sourceImage
+        self._editState = editState
+        self.canUndo = canUndo
+        self.canRedo = canRedo
+        self.timestampPreviewText = timestampPreviewText
+        self.onCommitEdit = onCommitEdit
+        self.onUndo = onUndo
+        self.onRedo = onRedo
+    }
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            topToolbar
+
+            if hasInspectorContent {
+                inspectorBar
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+
+            canvasArea
+        }
+        .background(Self.canvasBackground)
+        .onChange(of: frame?.id) { _, _ in
+            selection = nil
+            isCropMode = false
+            dragStartRect = nil
+            dragStartPoints = nil
+        }
+        .onChange(of: editState) { _, newValue in
+            validateSelection(against: newValue)
+        }
+    }
+
+    // MARK: - Top Editing Toolbar
+
+    private var topToolbar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                Button {
+                    addLicensePlateCallout()
+                } label: {
+                    Label("+ 車牌泡泡框", systemImage: "magnifyingglass.circle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+                .controlSize(.small)
+                .disabled(sourceImage == nil)
+
+                Divider()
+                    .frame(height: 18)
+
+                Button {
+                    toggleCropMode()
+                } label: {
+                    Label("裁切", systemImage: "crop")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .tint(isCropMode || editState.cropRect != nil ? .accentColor : .secondary)
+                .controlSize(.small)
+                .disabled(sourceImage == nil)
+
+                if editState.cropRect != nil {
+                    Button("重設裁切") {
+                        resetCrop()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+
+                Divider()
+                    .frame(height: 18)
+
+                Button {
+                    addRectangleAnnotation()
+                } label: {
+                    Label("+ 紅框", systemImage: "rectangle")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(sourceImage == nil)
+
+                Button {
+                    addArrowAnnotation()
+                } label: {
+                    Label("+ 箭頭", systemImage: "arrow.up.right")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(sourceImage == nil)
+
+                Button {
+                    addMosaicAnnotation()
+                } label: {
+                    Label("+ 馬賽克", systemImage: "checkerboard.rectangle")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(sourceImage == nil)
+
+                Divider()
+                    .frame(height: 18)
+
+                Button {
+                    toggleTimestampWatermark()
+                } label: {
+                    Label("時間浮水印", systemImage: editState.showTimestampWatermark ? "clock.badge.checkmark" : "clock")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .tint(editState.showTimestampWatermark ? .accentColor : .secondary)
+                .controlSize(.small)
+                .disabled(sourceImage == nil)
+
+                Divider()
+                    .frame(height: 18)
+
+                HStack(spacing: 4) {
+                    Button {
+                        onUndo()
+                    } label: {
+                        Image(systemName: "arrow.uturn.backward")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(!canUndo)
+                    .help("復原 (⌘Z)")
+                    .keyboardShortcut("z", modifiers: .command)
+
+                    Button {
+                        onRedo()
+                    } label: {
+                        Image(systemName: "arrow.uturn.forward")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(!canRedo)
+                    .help("重做 (⇧⌘Z)")
+                    .keyboardShortcut("z", modifiers: [.command, .shift])
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+        }
+        .background(Self.toolbarBackground)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color.white.opacity(0.08))
+                .frame(height: 1)
+        }
+    }
+
+    // MARK: - Quick Inspector Bar
+
+    private var hasInspectorContent: Bool {
+        switch selection {
+        case .callout(let id):
+            return editState.callouts.contains(where: { $0.id == id })
+        case .shape(let id):
+            return editState.shapes.contains(where: { $0.id == id })
+        case .mosaic(let id):
+            return editState.mosaics.contains(where: { $0.id == id })
+        case .crop, .none:
+            return false
+        }
+    }
+
+    @ViewBuilder
+    private var inspectorBar: some View {
+        HStack(spacing: 14) {
+            switch selection {
+            case .callout(let id):
+                if let index = editState.callouts.firstIndex(where: { $0.id == id }) {
+                    calloutInspectorContent(index: index)
+                }
+            case .shape(let id):
+                if let index = editState.shapes.firstIndex(where: { $0.id == id }) {
+                    shapeInspectorContent(index: index)
+                }
+            case .mosaic(let id):
+                if let index = editState.mosaics.firstIndex(where: { $0.id == id }) {
+                    mosaicInspectorContent(index: index)
+                }
+            case .crop, .none:
+                EmptyView()
+            }
+
+            Spacer(minLength: 0)
+
+            Button(role: .destructive) {
+                deleteSelectedAnnotation()
+            } label: {
+                Label("刪除", systemImage: "trash")
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .buttonStyle(.bordered)
+            .tint(.red)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Self.inspectorBackground)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color.white.opacity(0.08))
+                .frame(height: 1)
+        }
+    }
+
+    private func calloutInspectorContent(index: Int) -> some View {
+        let callout = editState.callouts[index]
+
+        return HStack(spacing: 12) {
+            Text("車牌泡泡框")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 4) {
+                shapeToggleButton(
+                    title: "圓角矩形",
+                    systemImage: "rectangle.roundedtop",
+                    isSelected: callout.shape == .roundedRect
+                ) {
+                    editState.callouts[index].shape = .roundedRect
+                    onCommitEdit(editState)
+                }
+
+                shapeToggleButton(
+                    title: "圓形",
+                    systemImage: "circle",
+                    isSelected: callout.shape == .circle
+                ) {
+                    editState.callouts[index].shape = .circle
+                    onCommitEdit(editState)
+                }
+            }
+
+            Divider()
+                .frame(height: 16)
+
+            colorSwatchPicker(selectedColor: callout.borderColor) { color in
+                editState.callouts[index].borderColor = color
+                onCommitEdit(editState)
+            }
+
+            Divider()
+                .frame(height: 16)
+
+            Toggle(isOn: Binding(
+                get: { editState.callouts[index].sharpenEnabled },
+                set: { newValue in
+                    editState.callouts[index].sharpenEnabled = newValue
+                    onCommitEdit(editState)
+                }
+            )) {
+                Text("銳化")
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .toggleStyle(.checkbox)
+            .controlSize(.small)
+        }
+    }
+
+    private func shapeInspectorContent(index: Int) -> some View {
+        let shape = editState.shapes[index]
+
+        return HStack(spacing: 12) {
+            Text(shape.kind == .rectangle ? "重點紅框" : "指向箭頭")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+            colorSwatchPicker(selectedColor: shape.color) { color in
+                editState.shapes[index].color = color
+                onCommitEdit(editState)
+            }
+        }
+    }
+
+    private func mosaicInspectorContent(index: Int) -> some View {
+        HStack(spacing: 12) {
+            Text("隱私馬賽克")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+            Text("拖曳移動或拉動四角調整範圍")
+                .font(.system(size: 11))
+                .foregroundStyle(.tertiary)
+        }
+    }
+
+    private func shapeToggleButton(
+        title: String,
+        systemImage: String,
+        isSelected: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(.system(size: 11, weight: .medium))
+        }
+        .buttonStyle(.bordered)
+        .tint(isSelected ? .accentColor : .secondary)
+        .controlSize(.small)
+    }
+
+    private func colorSwatchPicker(
+        selectedColor: AnnotationColor,
+        onSelect: @escaping (AnnotationColor) -> Void
+    ) -> some View {
+        HStack(spacing: 6) {
+            ForEach(AnnotationColor.allCases) { color in
+                Button {
+                    onSelect(color)
+                } label: {
+                    Circle()
+                        .fill(color.swiftUIColor)
+                        .frame(width: 16, height: 16)
+                        .overlay {
+                            Circle()
+                                .strokeBorder(
+                                    selectedColor == color ? Color.white : Color.white.opacity(0.25),
+                                    lineWidth: selectedColor == color ? 2.5 : 1
+                                )
+                        }
+                        .shadow(color: .black.opacity(0.45), radius: 1, x: 0, y: 1)
+                }
+                .buttonStyle(.plain)
+                .help(color.localizedName)
+            }
+        }
+    }
+
+    // MARK: - Interactive Canvas
+
+    private var canvasArea: some View {
+        GeometryReader { proxy in
+            if let sourceImage {
+                let imageSize = resolvedImageSize(for: sourceImage)
+                let fittedRect = CanvasLayoutMath.fittedImageRect(
+                    imageSize: imageSize,
+                    in: proxy.size,
+                    padding: 20
+                )
+                let sourceCGImage = extractCGImage(from: sourceImage)
+
+                ZStack(alignment: .topLeading) {
+                    // Tap outside annotations to clear selection.
+                    Self.canvasBackground
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            selection = nil
+                        }
+
+                    ZStack(alignment: .topLeading) {
+                        // 1. Base captured frame image
+                        Image(nsImage: sourceImage)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: fittedRect.width, height: fittedRect.height)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                selection = nil
+                            }
+
+                        // 2. Privacy mosaics
+                        ForEach(Array(editState.mosaics.enumerated()), id: \.element.id) { index, mosaic in
+                            mosaicLayer(
+                                mosaic: mosaic,
+                                index: index,
+                                sourceCGImage: sourceCGImage,
+                                canvasSize: fittedRect.size
+                            )
+                        }
+
+                        // 3. Crop scrim & interactive overlay
+                        if let cropRect = editState.cropRect {
+                            cropLayer(cropRect: cropRect, canvasSize: fittedRect.size)
+                        }
+
+                        // 4. Shape annotations (rectangles & arrows)
+                        ForEach(Array(editState.shapes.enumerated()), id: \.element.id) { index, shape in
+                            shapeLayer(
+                                shape: shape,
+                                index: index,
+                                canvasSize: fittedRect.size
+                            )
+                        }
+
+                        // 5. Magnifier callouts (connector + source box + live magnified bubble)
+                        ForEach(Array(editState.callouts.enumerated()), id: \.element.id) { index, callout in
+                            calloutLayer(
+                                callout: callout,
+                                index: index,
+                                sourceCGImage: sourceCGImage,
+                                canvasSize: fittedRect.size
+                            )
+                        }
+
+                        // 6. Optional timestamp watermark preview
+                        if editState.showTimestampWatermark, let badgeText = resolvedTimestampText {
+                            timestampWatermarkOverlay(text: badgeText, canvasSize: fittedRect.size)
+                        }
+                    }
+                    .frame(width: fittedRect.width, height: fittedRect.height, alignment: .topLeading)
+                    .offset(x: fittedRect.minX, y: fittedRect.minY)
+                    .shadow(color: .black.opacity(0.55), radius: 12, x: 0, y: 4)
+                }
+                .coordinateSpace(name: Self.canvasCoordinateSpace)
+            } else {
+                emptyCanvasPlaceholder
+            }
+        }
+    }
+
+    private var emptyCanvasPlaceholder: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "photo.on.rectangle.angled")
+                .font(.system(size: 40, weight: .light))
+                .foregroundStyle(.secondary)
+            Text("尚未選擇截圖畫面")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.secondary)
+            Text("從影片擷取畫面後，即可新增車牌泡泡框、紅框、箭頭或馬賽克")
+                .font(.system(size: 12))
+                .foregroundStyle(.tertiary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Self.canvasBackground)
+    }
+
+    // MARK: - Magnifier Callout Layer
+
+    @ViewBuilder
+    private func calloutLayer(
+        callout: MagnifierCallout,
+        index: Int,
+        sourceCGImage: CGImage?,
+        canvasSize: CGSize
+    ) -> some View {
+        let isSelected = selection == .callout(callout.id)
+        let sourcePixelRect = AnnotationGeometry.pixelRect(
+            from: callout.sourceRect,
+            imageSize: canvasSize,
+            origin: .topLeft
+        )
+        let targetPixelRect = AnnotationGeometry.pixelRect(
+            from: callout.targetRect,
+            imageSize: canvasSize,
+            origin: .topLeft
+        )
+        let cornerRadius = AnnotationGeometry.calloutCornerRadius(
+            for: targetPixelRect,
+            shape: callout.shape
+        )
+        let strokeColor = callout.borderColor.swiftUIColor
+        let strokeWidth = max(2.0, CGFloat(callout.lineWidth))
+
+        ZStack(alignment: .topLeading) {
+            // Connector line between source rect edge and target bubble edge
+            if let segment = AnnotationGeometry.connectorSegment(
+                from: sourcePixelRect,
+                to: targetPixelRect,
+                targetShape: callout.shape,
+                targetCornerRadius: cornerRadius
+            ) {
+                Path { path in
+                    path.move(to: segment.start)
+                    path.addLine(to: segment.end)
+                }
+                .stroke(
+                    strokeColor,
+                    style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round, lineJoin: .round)
+                )
+                .shadow(color: .black.opacity(0.6), radius: 2, x: 0, y: 1)
+                .allowsHitTesting(false)
+            }
+
+            // Source Box (independently draggable & resizable)
+            Rectangle()
+                .fill(Color.clear)
+                .contentShape(Rectangle())
+                .overlay {
+                    Rectangle()
+                        .strokeBorder(strokeColor, lineWidth: max(2.0, strokeWidth * 0.85))
+                }
+                .shadow(color: .black.opacity(0.55), radius: 2, x: 0, y: 1)
+                .frame(width: max(sourcePixelRect.width, 4), height: max(sourcePixelRect.height, 4))
+                .position(x: sourcePixelRect.midX, y: sourcePixelRect.midY)
+                .onTapGesture {
+                    selection = .callout(callout.id)
+                }
+                .gesture(
+                    rectMoveGesture(
+                        canvasSize: canvasSize,
+                        onStartSelect: { selection = .callout(callout.id) },
+                        currentRect: { editState.callouts.indices.contains(index) ? editState.callouts[index].sourceRect : callout.sourceRect },
+                        updateRect: { newRect in
+                            guard editState.callouts.indices.contains(index) else { return }
+                            editState.callouts[index].sourceRect = newRect
+                        }
+                    )
+                )
+
+            if isSelected {
+                cornerResizeHandles(
+                    pixelRect: sourcePixelRect,
+                    accentColor: strokeColor,
+                    canvasSize: canvasSize,
+                    minSize: 0.03,
+                    onStartSelect: { selection = .callout(callout.id) },
+                    currentRect: { editState.callouts.indices.contains(index) ? editState.callouts[index].sourceRect : callout.sourceRect },
+                    updateRect: { newRect in
+                        guard editState.callouts.indices.contains(index) else { return }
+                        editState.callouts[index].sourceRect = newRect
+                    }
+                )
+            }
+
+            // Target Magnified Bubble (independently draggable & resizable)
+            MagnifierBubbleContentView(
+                sourceCGImage: sourceCGImage,
+                sourceRect: callout.sourceRect,
+                shape: callout.shape,
+                cornerRadius: cornerRadius,
+                sharpenEnabled: callout.sharpenEnabled
+            )
+            .overlay {
+                calloutBorderShape(shape: callout.shape, cornerRadius: cornerRadius)
+                    .stroke(strokeColor, lineWidth: strokeWidth)
+            }
+            .shadow(color: .black.opacity(0.65), radius: 8, x: 0, y: 3)
+            .frame(width: max(targetPixelRect.width, 8), height: max(targetPixelRect.height, 8))
+            .position(x: targetPixelRect.midX, y: targetPixelRect.midY)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                selection = .callout(callout.id)
+            }
+            .gesture(
+                rectMoveGesture(
+                    canvasSize: canvasSize,
+                    onStartSelect: { selection = .callout(callout.id) },
+                    currentRect: { editState.callouts.indices.contains(index) ? editState.callouts[index].targetRect : callout.targetRect },
+                    updateRect: { newRect in
+                        guard editState.callouts.indices.contains(index) else { return }
+                        editState.callouts[index].targetRect = newRect
+                    }
+                )
+            )
+
+            if isSelected {
+                cornerResizeHandles(
+                    pixelRect: targetPixelRect,
+                    accentColor: strokeColor,
+                    canvasSize: canvasSize,
+                    minSize: 0.08,
+                    onStartSelect: { selection = .callout(callout.id) },
+                    currentRect: { editState.callouts.indices.contains(index) ? editState.callouts[index].targetRect : callout.targetRect },
+                    updateRect: { newRect in
+                        guard editState.callouts.indices.contains(index) else { return }
+                        editState.callouts[index].targetRect = newRect
+                    }
+                )
+            }
+        }
+    }
+
+    private func calloutBorderShape(shape: CalloutShape, cornerRadius: CGFloat) -> AnyShape {
+        switch shape {
+        case .roundedRect:
+            AnyShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        case .circle:
+            AnyShape(Ellipse())
+        }
+    }
+
+    // MARK: - Shape Annotation Layer
+
+    @ViewBuilder
+    private func shapeLayer(
+        shape: ShapeAnnotation,
+        index: Int,
+        canvasSize: CGSize
+    ) -> some View {
+        let isSelected = selection == .shape(shape.id)
+        let color = shape.color.swiftUIColor
+        let lineWidth = max(2.0, CGFloat(shape.lineWidth))
+
+        switch shape.kind {
+        case .rectangle:
+            let normRect = normalizedRect(from: shape.startPoint, to: shape.endPoint)
+            let pixelRect = AnnotationGeometry.pixelRect(
+                from: normRect,
+                imageSize: canvasSize,
+                origin: .topLeft
+            )
+
+            ZStack(alignment: .topLeading) {
+                Rectangle()
+                    .fill(Color.clear)
+                    .contentShape(Rectangle())
+                    .overlay {
+                        Rectangle()
+                            .strokeBorder(color, lineWidth: lineWidth)
+                    }
+                    .shadow(color: .black.opacity(0.45), radius: 2, x: 0, y: 1)
+                    .frame(width: max(pixelRect.width, 6), height: max(pixelRect.height, 6))
+                    .position(x: pixelRect.midX, y: pixelRect.midY)
+                    .onTapGesture {
+                        selection = .shape(shape.id)
+                    }
+                    .gesture(
+                        rectMoveGesture(
+                            canvasSize: canvasSize,
+                            onStartSelect: { selection = .shape(shape.id) },
+                            currentRect: {
+                                guard editState.shapes.indices.contains(index) else { return normRect }
+                                let s = editState.shapes[index]
+                                return normalizedRect(from: s.startPoint, to: s.endPoint)
+                            },
+                            updateRect: { updated in
+                                guard editState.shapes.indices.contains(index) else { return }
+                                editState.shapes[index].startPoint = NormalizedPoint(x: updated.minX, y: updated.minY)
+                                editState.shapes[index].endPoint = NormalizedPoint(x: updated.maxX, y: updated.maxY)
+                            }
+                        )
+                    )
+
+                if isSelected {
+                    cornerResizeHandles(
+                        pixelRect: pixelRect,
+                        accentColor: color,
+                        canvasSize: canvasSize,
+                        minSize: 0.03,
+                        onStartSelect: { selection = .shape(shape.id) },
+                        currentRect: {
+                            guard editState.shapes.indices.contains(index) else { return normRect }
+                            let s = editState.shapes[index]
+                            return normalizedRect(from: s.startPoint, to: s.endPoint)
+                        },
+                        updateRect: { updated in
+                            guard editState.shapes.indices.contains(index) else { return }
+                            editState.shapes[index].startPoint = NormalizedPoint(x: updated.minX, y: updated.minY)
+                            editState.shapes[index].endPoint = NormalizedPoint(x: updated.maxX, y: updated.maxY)
+                        }
+                    )
+                }
+            }
+
+        case .arrow:
+            let p1 = AnnotationGeometry.pixelPoint(from: shape.startPoint, imageSize: canvasSize, origin: .topLeft)
+            let p2 = AnnotationGeometry.pixelPoint(from: shape.endPoint, imageSize: canvasSize, origin: .topLeft)
+            let bounds = CGRect(
+                x: min(p1.x, p2.x) - 14,
+                y: min(p1.y, p2.y) - 14,
+                width: max(abs(p2.x - p1.x) + 28, 28),
+                height: max(abs(p2.y - p1.y) + 28, 28)
+            )
+
+            ZStack(alignment: .topLeading) {
+                ArrowAnnotationGraphic(
+                    start: p1,
+                    end: p2,
+                    color: color,
+                    lineWidth: lineWidth
+                )
+                .allowsHitTesting(false)
+
+                // Invisible hit box for dragging the whole arrow
+                Rectangle()
+                    .fill(Color.clear)
+                    .contentShape(Rectangle())
+                    .frame(width: bounds.width, height: bounds.height)
+                    .position(x: bounds.midX, y: bounds.midY)
+                    .onTapGesture {
+                        selection = .shape(shape.id)
+                    }
+                    .gesture(
+                        arrowMoveGesture(
+                            index: index,
+                            shapeID: shape.id,
+                            canvasSize: canvasSize
+                        )
+                    )
+
+                if isSelected {
+                    ResizeHandleView(accentColor: color)
+                        .position(p1)
+                        .gesture(
+                            arrowEndpointGesture(
+                                index: index,
+                                shapeID: shape.id,
+                                isStart: true,
+                                canvasSize: canvasSize
+                            )
+                        )
+
+                    ResizeHandleView(accentColor: color)
+                        .position(p2)
+                        .gesture(
+                            arrowEndpointGesture(
+                                index: index,
+                                shapeID: shape.id,
+                                isStart: false,
+                                canvasSize: canvasSize
+                            )
+                        )
+                }
+            }
+        }
+    }
+
+    // MARK: - Mosaic Layer
+
+    @ViewBuilder
+    private func mosaicLayer(
+        mosaic: MosaicRect,
+        index: Int,
+        sourceCGImage: CGImage?,
+        canvasSize: CGSize
+    ) -> some View {
+        let isSelected = selection == .mosaic(mosaic.id)
+        let pixelRect = AnnotationGeometry.pixelRect(
+            from: mosaic.rect,
+            imageSize: canvasSize,
+            origin: .topLeft
+        )
+
+        ZStack(alignment: .topLeading) {
+            MosaicPreviewView(
+                sourceCGImage: sourceCGImage,
+                rect: mosaic.rect,
+                blockScale: mosaic.blockScale,
+                isSelected: isSelected
+            )
+            .frame(width: max(pixelRect.width, 8), height: max(pixelRect.height, 8))
+            .position(x: pixelRect.midX, y: pixelRect.midY)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                selection = .mosaic(mosaic.id)
+            }
+            .gesture(
+                rectMoveGesture(
+                    canvasSize: canvasSize,
+                    onStartSelect: { selection = .mosaic(mosaic.id) },
+                    currentRect: { editState.mosaics.indices.contains(index) ? editState.mosaics[index].rect : mosaic.rect },
+                    updateRect: { newRect in
+                        guard editState.mosaics.indices.contains(index) else { return }
+                        editState.mosaics[index].rect = newRect
+                    }
+                )
+            )
+
+            if isSelected {
+                cornerResizeHandles(
+                    pixelRect: pixelRect,
+                    accentColor: .accentColor,
+                    canvasSize: canvasSize,
+                    minSize: 0.03,
+                    onStartSelect: { selection = .mosaic(mosaic.id) },
+                    currentRect: { editState.mosaics.indices.contains(index) ? editState.mosaics[index].rect : mosaic.rect },
+                    updateRect: { newRect in
+                        guard editState.mosaics.indices.contains(index) else { return }
+                        editState.mosaics[index].rect = newRect
+                    }
+                )
+            }
+        }
+    }
+
+    // MARK: - Crop Layer
+
+    @ViewBuilder
+    private func cropLayer(cropRect: NormalizedRect, canvasSize: CGSize) -> some View {
+        let pixelRect = AnnotationGeometry.pixelRect(
+            from: cropRect,
+            imageSize: canvasSize,
+            origin: .topLeft
+        )
+
+        ZStack(alignment: .topLeading) {
+            // Dimmed area outside crop
+            CropScrimShape(cutout: pixelRect)
+                .fill(Color.black.opacity(0.55), style: FillStyle(eoFill: true))
+                .frame(width: canvasSize.width, height: canvasSize.height)
+                .allowsHitTesting(false)
+
+            // Crop frame border + optional rule-of-thirds grid
+            ZStack {
+                if isCropMode {
+                    Path { path in
+                        let thirdW = pixelRect.width / 3.0
+                        let thirdH = pixelRect.height / 3.0
+                        for i in 1...2 {
+                            let x = thirdW * CGFloat(i)
+                            path.move(to: CGPoint(x: x, y: 0))
+                            path.addLine(to: CGPoint(x: x, y: pixelRect.height))
+                            let y = thirdH * CGFloat(i)
+                            path.move(to: CGPoint(x: 0, y: y))
+                            path.addLine(to: CGPoint(x: pixelRect.width, y: y))
+                        }
+                    }
+                    .stroke(Color.white.opacity(0.32), lineWidth: 1)
+                }
+
+                Rectangle()
+                    .strokeBorder(Color.white, lineWidth: isCropMode ? 2 : 1.5)
+            }
+            .frame(width: max(pixelRect.width, 8), height: max(pixelRect.height, 8))
+            .position(x: pixelRect.midX, y: pixelRect.midY)
+            .contentShape(Rectangle())
+            .allowsHitTesting(isCropMode)
+            .gesture(
+                rectMoveGesture(
+                    canvasSize: canvasSize,
+                    onStartSelect: { selection = .crop },
+                    currentRect: { editState.cropRect ?? cropRect },
+                    updateRect: { newRect in
+                        editState.cropRect = newRect
+                    }
+                )
+            )
+
+            if isCropMode {
+                cornerResizeHandles(
+                    pixelRect: pixelRect,
+                    accentColor: .accentColor,
+                    canvasSize: canvasSize,
+                    minSize: 0.10,
+                    onStartSelect: { selection = .crop },
+                    currentRect: { editState.cropRect ?? cropRect },
+                    updateRect: { newRect in
+                        editState.cropRect = newRect
+                    }
+                )
+            }
+        }
+    }
+
+    // MARK: - Timestamp Watermark Preview
+
+    private func timestampWatermarkOverlay(text: String, canvasSize: CGSize) -> some View {
+        let referenceRect: CGRect
+        if let cropRect = editState.cropRect {
+            referenceRect = AnnotationGeometry.pixelRect(
+                from: cropRect,
+                imageSize: canvasSize,
+                origin: .topLeft
+            )
+        } else {
+            referenceRect = CGRect(origin: .zero, size: canvasSize)
+        }
+
+        let fontSize = max(11.0, min(16.0, referenceRect.height * 0.028))
+
+        return Text(text)
+            .font(.system(size: fontSize, weight: .semibold, design: .monospaced))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.black.opacity(0.68))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5)
+            )
+            .frame(
+                width: max(referenceRect.width - 20, 40),
+                height: max(referenceRect.height - 20, 24),
+                alignment: .bottomTrailing
+            )
+            .offset(x: referenceRect.minX + 10, y: referenceRect.minY + 10)
+            .allowsHitTesting(false)
+    }
+
+    // MARK: - Shared Corner Handles & Gestures
+
+    @ViewBuilder
+    private func cornerResizeHandles(
+        pixelRect: CGRect,
+        accentColor: Color,
+        canvasSize: CGSize,
+        minSize: Double,
+        onStartSelect: @escaping () -> Void,
+        currentRect: @escaping () -> NormalizedRect,
+        updateRect: @escaping (NormalizedRect) -> Void
+    ) -> some View {
+        ForEach(ResizeCorner.allCases, id: \.self) { corner in
+            let handlePoint = cornerPosition(for: corner, in: pixelRect)
+            ResizeHandleView(accentColor: accentColor)
+                .position(handlePoint)
+                .gesture(
+                    DragGesture(minimumDistance: 1, coordinateSpace: .named(Self.canvasCoordinateSpace))
+                        .onChanged { value in
+                            guard canvasSize.width > 0, canvasSize.height > 0 else { return }
+                            if dragStartRect == nil {
+                                onStartSelect()
+                                dragStartRect = currentRect()
+                            }
+                            guard let initial = dragStartRect else { return }
+                            let dx = Double(value.translation.width / canvasSize.width)
+                            let dy = Double(value.translation.height / canvasSize.height)
+                            let resized = corner.resized(
+                                rect: initial,
+                                deltaX: dx,
+                                deltaY: dy,
+                                minSize: minSize
+                            )
+                            updateRect(resized)
+                        }
+                        .onEnded { _ in
+                            dragStartRect = nil
+                            onCommitEdit(editState)
+                        }
+                )
+        }
+    }
+
+    private func rectMoveGesture(
+        canvasSize: CGSize,
+        onStartSelect: @escaping () -> Void,
+        currentRect: @escaping () -> NormalizedRect,
+        updateRect: @escaping (NormalizedRect) -> Void
+    ) -> some Gesture {
+        DragGesture(minimumDistance: 1, coordinateSpace: .named(Self.canvasCoordinateSpace))
+            .onChanged { value in
+                guard canvasSize.width > 0, canvasSize.height > 0 else { return }
+                if dragStartRect == nil {
+                    onStartSelect()
+                    dragStartRect = currentRect()
+                }
+                guard let initial = dragStartRect else { return }
+                let dx = Double(value.translation.width / canvasSize.width)
+                let dy = Double(value.translation.height / canvasSize.height)
+                let moved = CanvasLayoutMath.translatedRect(initial, deltaX: dx, deltaY: dy)
+                updateRect(moved)
+            }
+            .onEnded { _ in
+                dragStartRect = nil
+                onCommitEdit(editState)
+            }
+    }
+
+    private func arrowMoveGesture(
+        index: Int,
+        shapeID: UUID,
+        canvasSize: CGSize
+    ) -> some Gesture {
+        DragGesture(minimumDistance: 1, coordinateSpace: .named(Self.canvasCoordinateSpace))
+            .onChanged { value in
+                guard canvasSize.width > 0, canvasSize.height > 0,
+                      editState.shapes.indices.contains(index) else { return }
+                if dragStartPoints == nil {
+                    selection = .shape(shapeID)
+                    let current = editState.shapes[index]
+                    dragStartPoints = (current.startPoint, current.endPoint)
+                }
+                guard let initial = dragStartPoints else { return }
+                let rawDX = Double(value.translation.width / canvasSize.width)
+                let rawDY = Double(value.translation.height / canvasSize.height)
+
+                let minX = min(initial.start.x, initial.end.x)
+                let maxX = max(initial.start.x, initial.end.x)
+                let minY = min(initial.start.y, initial.end.y)
+                let maxY = max(initial.start.y, initial.end.y)
+
+                let dx = min(max(rawDX, -minX), 1.0 - maxX)
+                let dy = min(max(rawDY, -minY), 1.0 - maxY)
+
+                editState.shapes[index].startPoint = NormalizedPoint(
+                    x: initial.start.x + dx,
+                    y: initial.start.y + dy
+                ).clamped()
+                editState.shapes[index].endPoint = NormalizedPoint(
+                    x: initial.end.x + dx,
+                    y: initial.end.y + dy
+                ).clamped()
+            }
+            .onEnded { _ in
+                dragStartPoints = nil
+                onCommitEdit(editState)
+            }
+    }
+
+    private func arrowEndpointGesture(
+        index: Int,
+        shapeID: UUID,
+        isStart: Bool,
+        canvasSize: CGSize
+    ) -> some Gesture {
+        DragGesture(minimumDistance: 1, coordinateSpace: .named(Self.canvasCoordinateSpace))
+            .onChanged { value in
+                guard canvasSize.width > 0, canvasSize.height > 0,
+                      editState.shapes.indices.contains(index) else { return }
+                if dragStartPoints == nil {
+                    selection = .shape(shapeID)
+                    let current = editState.shapes[index]
+                    dragStartPoints = (current.startPoint, current.endPoint)
+                }
+                guard let initial = dragStartPoints else { return }
+                let dx = Double(value.translation.width / canvasSize.width)
+                let dy = Double(value.translation.height / canvasSize.height)
+
+                if isStart {
+                    editState.shapes[index].startPoint = NormalizedPoint(
+                        x: initial.start.x + dx,
+                        y: initial.start.y + dy
+                    ).clamped()
+                } else {
+                    editState.shapes[index].endPoint = NormalizedPoint(
+                        x: initial.end.x + dx,
+                        y: initial.end.y + dy
+                    ).clamped()
+                }
+            }
+            .onEnded { _ in
+                dragStartPoints = nil
+                onCommitEdit(editState)
+            }
+    }
+
+    // MARK: - Actions
+
+    private func addLicensePlateCallout() {
+        let offset = Double(editState.callouts.count % 4) * 0.035
+        let sourceRect = NormalizedRect(
+            x: 0.42 + offset,
+            y: 0.56 + offset * 0.5,
+            width: 0.16,
+            height: 0.10
+        ).clamped(minSize: 0.04)
+        let targetRect = NormalizedRect(
+            x: 0.30 + offset,
+            y: 0.12 + offset * 0.5,
+            width: 0.38,
+            height: 0.24
+        ).clamped(minSize: 0.10)
+
+        let newCallout = MagnifierCallout(
+            sourceRect: sourceRect,
+            targetRect: targetRect,
+            shape: .roundedRect,
+            borderColor: .red,
+            lineWidth: 3.0,
+            sharpenEnabled: true,
+            sharpenIntensity: 0.6
+        )
+
+        isCropMode = false
+        editState.callouts.append(newCallout)
+        selection = .callout(newCallout.id)
+        onCommitEdit(editState)
+    }
+
+    private func toggleCropMode() {
+        if isCropMode {
+            isCropMode = false
+            if selection == .crop {
+                selection = nil
+            }
+        } else {
+            isCropMode = true
+            selection = .crop
+            if editState.cropRect == nil {
+                editState.cropRect = NormalizedRect(x: 0.08, y: 0.08, width: 0.84, height: 0.84)
+                onCommitEdit(editState)
+            }
+        }
+    }
+
+    private func resetCrop() {
+        isCropMode = false
+        if selection == .crop {
+            selection = nil
+        }
+        guard editState.cropRect != nil else { return }
+        editState.cropRect = nil
+        onCommitEdit(editState)
+    }
+
+    private func addRectangleAnnotation() {
+        let offset = Double(editState.shapes.count % 4) * 0.03
+        let start = NormalizedPoint(x: 0.35 + offset, y: 0.35 + offset).clamped()
+        let end = NormalizedPoint(x: 0.65 + offset, y: 0.60 + offset).clamped()
+
+        let shape = ShapeAnnotation(
+            kind: .rectangle,
+            startPoint: start,
+            endPoint: end,
+            color: .red,
+            lineWidth: 3.0
+        )
+
+        isCropMode = false
+        editState.shapes.append(shape)
+        selection = .shape(shape.id)
+        onCommitEdit(editState)
+    }
+
+    private func addArrowAnnotation() {
+        let offset = Double(editState.shapes.count % 4) * 0.03
+        let start = NormalizedPoint(x: 0.32 + offset, y: 0.30 + offset).clamped()
+        let end = NormalizedPoint(x: 0.56 + offset, y: 0.52 + offset).clamped()
+
+        let shape = ShapeAnnotation(
+            kind: .arrow,
+            startPoint: start,
+            endPoint: end,
+            color: .red,
+            lineWidth: 3.5
+        )
+
+        isCropMode = false
+        editState.shapes.append(shape)
+        selection = .shape(shape.id)
+        onCommitEdit(editState)
+    }
+
+    private func addMosaicAnnotation() {
+        let offset = Double(editState.mosaics.count % 4) * 0.03
+        let rect = NormalizedRect(
+            x: 0.40 + offset,
+            y: 0.42 + offset,
+            width: 0.20,
+            height: 0.12
+        ).clamped(minSize: 0.04)
+
+        let mosaic = MosaicRect(rect: rect, blockScale: 16.0)
+
+        isCropMode = false
+        editState.mosaics.append(mosaic)
+        selection = .mosaic(mosaic.id)
+        onCommitEdit(editState)
+    }
+
+    private func toggleTimestampWatermark() {
+        editState.showTimestampWatermark.toggle()
+        onCommitEdit(editState)
+    }
+
+    private func deleteSelectedAnnotation() {
+        switch selection {
+        case .callout(let id):
+            editState.callouts.removeAll { $0.id == id }
+        case .shape(let id):
+            editState.shapes.removeAll { $0.id == id }
+        case .mosaic(let id):
+            editState.mosaics.removeAll { $0.id == id }
+        case .crop, .none:
+            return
+        }
+        selection = nil
+        onCommitEdit(editState)
+    }
+
+    // MARK: - Helpers
+
+    private func validateSelection(against state: ImageEditState) {
+        switch selection {
+        case .callout(let id):
+            if !state.callouts.contains(where: { $0.id == id }) {
+                selection = nil
+            }
+        case .shape(let id):
+            if !state.shapes.contains(where: { $0.id == id }) {
+                selection = nil
+            }
+        case .mosaic(let id):
+            if !state.mosaics.contains(where: { $0.id == id }) {
+                selection = nil
+            }
+        case .crop:
+            if state.cropRect == nil {
+                selection = nil
+                isCropMode = false
+            }
+        case .none:
+            break
+        }
+    }
+
+    private func cornerPosition(for corner: ResizeCorner, in rect: CGRect) -> CGPoint {
+        switch corner {
+        case .topLeft:
+            return CGPoint(x: rect.minX, y: rect.minY)
+        case .topRight:
+            return CGPoint(x: rect.maxX, y: rect.minY)
+        case .bottomLeft:
+            return CGPoint(x: rect.minX, y: rect.maxY)
+        case .bottomRight:
+            return CGPoint(x: rect.maxX, y: rect.maxY)
+        }
+    }
+
+    private func normalizedRect(from p1: NormalizedPoint, to p2: NormalizedPoint) -> NormalizedRect {
+        NormalizedRect(
+            x: min(p1.x, p2.x),
+            y: min(p1.y, p2.y),
+            width: abs(p2.x - p1.x),
+            height: abs(p2.y - p1.y)
+        )
+    }
+
+    private func resolvedImageSize(for image: NSImage) -> CGSize {
+        if let frame, frame.pixelWidth > 0, frame.pixelHeight > 0 {
+            return CGSize(width: frame.pixelWidth, height: frame.pixelHeight)
+        }
+        if image.size.width > 0, image.size.height > 0 {
+            return image.size
+        }
+        return CGSize(width: 1920, height: 1080)
+    }
+
+    private func extractCGImage(from image: NSImage) -> CGImage? {
+        var proposedRect = NSRect(origin: .zero, size: image.size)
+        return image.cgImage(forProposedRect: &proposedRect, context: nil, hints: nil)
+    }
+
+    private var resolvedTimestampText: String? {
+        if let text = timestampPreviewText?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !text.isEmpty {
+            return text
+        }
+        if let seconds = frame?.timestampSeconds {
+            let totalSeconds = max(0, Int(seconds.rounded()))
+            let minutes = totalSeconds / 60
+            let secs = totalSeconds % 60
+            return String(format: "%02d:%02d", minutes, secs)
+        }
+        return nil
+    }
+}
