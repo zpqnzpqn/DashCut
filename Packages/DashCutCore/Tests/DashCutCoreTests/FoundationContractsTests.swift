@@ -282,8 +282,12 @@ final class FoundationContractsTests: XCTestCase {
         XCTAssertTrue(settings.defaultMuteAudio)
         XCTAssertEqual(settings.defaultJPEGQuality, 0.92, accuracy: 1e-9)
         XCTAssertFalse(settings.defaultKeepOriginals)
-        XCTAssertEqual(settings.violationPresets.count, 5)
-        XCTAssertEqual(Set(settings.violationPresets.map(\.categoryCode)), ["153", "161", "158", "164", "165"])
+        XCTAssertEqual(settings.violationPresets.count, 10)
+        XCTAssertEqual(
+            Set(settings.violationPresets.map(\.categoryCode)),
+            ["149", "153", "154", "155", "156", "158", "161", "165"]
+        )
+        XCTAssertEqual(settings.violationPresets.filter(\.isPinned).count, 5)
 
         let customExportDir = URL(fileURLWithPath: "/tmp/CustomDashCutExports", isDirectory: true)
         settings.outputRootDirectory = customExportDir
@@ -327,6 +331,118 @@ final class FoundationContractsTests: XCTestCase {
         XCTAssertEqual(reloaded.recentAddresses, ["高雄市左營區博愛二路100號", "高雄市三民區建工路415號"])
         XCTAssertEqual(reloaded.submissionHistory.count, 1)
         XCTAssertEqual(reloaded.submissionHistory.first?.licensePlate, "AAA-1111")
+    }
+
+    func testViolationPresetLegacyJSONBackwardCompatibility() throws {
+        let legacyJSON = """
+        {
+            "id": "00000000-0000-0000-0000-000000000153",
+            "label": "未依規定使用方向燈",
+            "categoryCode": "153",
+            "subItemKeyword": "未依規定使用燈光",
+            "defaultNotes": "未打方向燈"
+        }
+        """
+        let data = try XCTUnwrap(legacyJSON.data(using: .utf8))
+        let decoded = try JSONDecoder().decode(ViolationPreset.self, from: data)
+
+        XCTAssertEqual(decoded.id, UUID(uuidString: "00000000-0000-0000-0000-000000000153"))
+        XCTAssertEqual(decoded.label, "未依規定使用方向燈")
+        XCTAssertEqual(decoded.categoryCode, "153")
+        XCTAssertEqual(decoded.subItemKeyword, "未依規定使用燈光")
+        XCTAssertEqual(decoded.defaultNotes, "未打方向燈")
+        XCTAssertEqual(decoded.group, .custom)
+        XCTAssertFalse(decoded.isPinned)
+
+        let modern = ViolationPreset(
+            id: decoded.id,
+            label: decoded.label,
+            categoryCode: decoded.categoryCode,
+            subItemKeyword: decoded.subItemKeyword,
+            defaultNotes: decoded.defaultNotes,
+            group: .lightsAndSignals,
+            isPinned: true
+        )
+        XCTAssertEqual(try roundTrip(modern), modern)
+    }
+
+    @MainActor
+    func testAppSettingsAutoUpgradesLegacyV1ViolationPresets() throws {
+        let suiteName = "com.zpqnzpqn.DashCutTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        let legacyJSON = """
+        [
+            {"id":"00000000-0000-0000-0000-000000000153","label":"未依規定使用方向燈","categoryCode":"153","subItemKeyword":"未依規定使用燈光","defaultNotes":"old1"},
+            {"id":"00000000-0000-0000-0000-000000000161","label":"闖紅燈","categoryCode":"161","subItemKeyword":"闖紅燈","defaultNotes":"old2"},
+            {"id":"00000000-0000-0000-0000-000000000158","label":"轉彎變換車道違規","categoryCode":"158","subItemKeyword":"轉彎或變換車道","defaultNotes":"old3"},
+            {"id":"00000000-0000-0000-0000-000000000164","label":"違規臨時停車","categoryCode":"164","subItemKeyword":"臨時停車","defaultNotes":"old4"},
+            {"id":"00000000-0000-0000-0000-000000000165","label":"違規停車","categoryCode":"165","subItemKeyword":"違規停車","defaultNotes":"old5"}
+        ]
+        """
+        defaults.set(try XCTUnwrap(legacyJSON.data(using: .utf8)), forKey: "dashcut.violationPresets")
+
+        let settings = AppSettings(defaults: defaults)
+        XCTAssertEqual(settings.violationPresets, AppSettings.defaultViolationPresets)
+        XCTAssertEqual(settings.violationPresets.count, 10)
+
+        // Verify the upgraded Top 10 presets were persisted back to UserDefaults.
+        let persistedData = try XCTUnwrap(defaults.data(forKey: "dashcut.violationPresets"))
+        let persistedPresets = try JSONDecoder().decode([ViolationPreset].self, from: persistedData)
+        XCTAssertEqual(persistedPresets, AppSettings.defaultViolationPresets)
+    }
+
+    @MainActor
+    func testMergeDefaultViolationPresetsPreservesCustomAndAddsMissingOnly() throws {
+        let suiteName = "com.zpqnzpqn.DashCutTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        let customPreset = ViolationPreset(
+            label: "自訂高架橋違規",
+            categoryCode: "158",
+            subItemKeyword: "高架",
+            defaultNotes: "使用者自訂備註",
+            group: .custom,
+            isPinned: true
+        )
+        let existingByID = ViolationPreset(
+            id: UUID(uuidString: "00000000-0000-0000-0000-000000000153")!,
+            label: "方向燈（已改名）",
+            categoryCode: "153",
+            subItemKeyword: "燈光",
+            defaultNotes: "自訂修改過的方向燈預設",
+            group: .lightsAndSignals,
+            isPinned: true
+        )
+        let existingByLabel = ViolationPreset(
+            id: UUID(),
+            label: "闖紅燈",
+            categoryCode: "161",
+            subItemKeyword: "闖紅燈",
+            defaultNotes: "自訂闖紅燈備註",
+            group: .lightsAndSignals,
+            isPinned: false
+        )
+
+        let settings = AppSettings(defaults: defaults)
+        settings.violationPresets = [customPreset, existingByID, existingByLabel]
+
+        let addedCount = settings.mergeDefaultViolationPresets()
+        XCTAssertEqual(addedCount, 8)
+        XCTAssertEqual(settings.violationPresets.count, 11)
+        XCTAssertEqual(settings.violationPresets[0], customPreset)
+        XCTAssertEqual(settings.violationPresets[1], existingByID)
+        XCTAssertEqual(settings.violationPresets[2], existingByLabel)
+
+        // Calling a second time should be a no-op.
+        XCTAssertEqual(settings.mergeDefaultViolationPresets(), 0)
+        XCTAssertEqual(settings.violationPresets.count, 11)
     }
 
     // MARK: - SyntheticVideoFactory Tests

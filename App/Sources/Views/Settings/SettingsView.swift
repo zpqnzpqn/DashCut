@@ -420,6 +420,7 @@ private struct PresetsSettingsTab: View {
     @State private var isCreatingLocation: Bool = false
     @State private var editingViolation: ViolationPreset?
     @State private var isCreatingViolation: Bool = false
+    @State private var mergeStatusMessage: String?
 
     var body: some View {
         VStack(spacing: 12) {
@@ -433,15 +434,6 @@ private struct PresetsSettingsTab: View {
                 .frame(maxWidth: 280)
 
                 Spacer()
-
-                if activeSection == .violations {
-                    Button("重設預設範本") {
-                        settings.violationPresets = AppSettings.defaultViolationPresets
-                        selectedViolationID = nil
-                    }
-                    .controlSize(.small)
-                    .help("還原為內建的常用違規範本清單")
-                }
 
                 Button {
                     switch activeSection {
@@ -468,7 +460,41 @@ private struct PresetsSettingsTab: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 14)
+            .padding(.bottom, activeSection == .violations ? 0 : 14)
+
+            if activeSection == .violations {
+                HStack(spacing: 8) {
+                    if let mergeStatusMessage {
+                        Label(mergeStatusMessage, systemImage: "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    Button("補齊內建範本") {
+                        let added = settings.mergeDefaultViolationPresets()
+                        mergeStatusMessage = added > 0
+                            ? "已補齊 \(added) 筆內建範本"
+                            : "所有內建範本皆已存在"
+                    }
+                    .controlSize(.small)
+                    .help("保留現有自訂與釘選設定，僅補齊缺少的內建常用違規範本")
+
+                    Button("重設預設範本") {
+                        settings.violationPresets = AppSettings.defaultViolationPresets
+                        selectedViolationID = nil
+                        mergeStatusMessage = nil
+                    }
+                    .controlSize(.small)
+                    .help("還原為內建的常用違規範本清單")
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 12)
+            }
+        }
+        .onChange(of: activeSection) { _, _ in
+            mergeStatusMessage = nil
         }
         .background(
             PresetsKeyDownMonitor(isEnabled: isTabVisible) { event in
@@ -604,6 +630,13 @@ private struct PresetsSettingsTab: View {
                             HStack(spacing: 6) {
                                 Text(preset.label)
                                     .font(.headline)
+                                Text(preset.group.rawValue)
+                                    .font(.caption2.weight(.medium))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .foregroundStyle(Color.accentColor)
+                                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+                                    .lineLimit(1)
                                 Text(categoryTitle(for: preset.categoryCode))
                                     .font(.caption)
                                     .padding(.horizontal, 6)
@@ -625,6 +658,17 @@ private struct PresetsSettingsTab: View {
                         }
 
                         Spacer()
+
+                        Button {
+                            if let index = settings.violationPresets.firstIndex(where: { $0.id == preset.id }) {
+                                settings.violationPresets[index].isPinned.toggle()
+                            }
+                        } label: {
+                            Image(systemName: preset.isPinned ? "pin.fill" : "pin")
+                                .foregroundStyle(preset.isPinned ? Color.orange : Color.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                        .help("釘選／取消釘選為右側快捷按鈕")
 
                         Button {
                             editingViolation = preset
@@ -865,6 +909,8 @@ private struct ViolationPresetEditorSheet: View {
     @State private var categoryCode: String
     @State private var subItemKeyword: String
     @State private var defaultNotes: String
+    @State private var group: ViolationPresetGroup
+    @State private var isPinned: Bool
 
     init(preset: ViolationPreset?, onSave: @escaping (ViolationPreset) -> Void) {
         self.existingID = preset?.id
@@ -874,6 +920,8 @@ private struct ViolationPresetEditorSheet: View {
         _categoryCode = State(initialValue: preset?.categoryCode ?? defaultCode)
         _subItemKeyword = State(initialValue: preset?.subItemKeyword ?? "")
         _defaultNotes = State(initialValue: preset?.defaultNotes ?? "")
+        _group = State(initialValue: preset?.group ?? .custom)
+        _isPinned = State(initialValue: preset?.isPinned ?? false)
     }
 
     private var canSave: Bool {
@@ -888,6 +936,14 @@ private struct ViolationPresetEditorSheet: View {
 
             Form {
                 TextField("範本名稱（例如：未依規定使用方向燈）", text: $label)
+
+                Picker("情境分類", selection: $group) {
+                    ForEach(ViolationPresetGroup.allCases) { item in
+                        Text(item.rawValue).tag(item)
+                    }
+                }
+
+                Toggle("常用釘選（顯示於右側一鍵快捷區）", isOn: $isPinned)
 
                 Picker("違規大類", selection: $categoryCode) {
                     ForEach(KaohsiungCatalog.violationCategories) { category in
@@ -922,7 +978,9 @@ private struct ViolationPresetEditorSheet: View {
                         label: label.trimmingCharacters(in: .whitespacesAndNewlines),
                         categoryCode: categoryCode,
                         subItemKeyword: subItemKeyword.trimmingCharacters(in: .whitespacesAndNewlines),
-                        defaultNotes: defaultNotes.trimmingCharacters(in: .whitespacesAndNewlines)
+                        defaultNotes: defaultNotes.trimmingCharacters(in: .whitespacesAndNewlines),
+                        group: group,
+                        isPinned: isPinned
                     )
                     onSave(result)
                     dismiss()

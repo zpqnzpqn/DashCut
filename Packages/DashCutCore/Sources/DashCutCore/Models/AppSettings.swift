@@ -147,7 +147,16 @@ public final class AppSettings {
 
         self.reporterProfile = Self.loadCodable(ReporterProfile.self, forKey: Key.reporterProfile, in: defaults) ?? ReporterProfile()
         self.locationPresets = Self.loadCodable([LocationPreset].self, forKey: Key.locationPresets, in: defaults) ?? []
-        self.violationPresets = Self.loadCodable([ViolationPreset].self, forKey: Key.violationPresets, in: defaults) ?? Self.defaultViolationPresets
+        if let loadedPresets = Self.loadCodable([ViolationPreset].self, forKey: Key.violationPresets, in: defaults) {
+            if loadedPresets.count == 5 && Set(loadedPresets.map(\.id)) == Self.legacyV1DefaultViolationPresetIDs {
+                self.violationPresets = Self.defaultViolationPresets
+                Self.saveCodable(Self.defaultViolationPresets, forKey: Key.violationPresets, in: defaults)
+            } else {
+                self.violationPresets = loadedPresets
+            }
+        } else {
+            self.violationPresets = Self.defaultViolationPresets
+        }
         self.recentAddresses = defaults.stringArray(forKey: Key.recentAddresses) ?? []
         self.submissionHistory = Self.loadCodable([SubmissionRecord].self, forKey: Key.submissionHistory, in: defaults) ?? []
     }
@@ -158,43 +167,118 @@ public final class AppSettings {
             .appendingPathComponent("DashCutExports", isDirectory: true)
     }
 
+    public static let legacyV1DefaultViolationPresetIDs: Set<UUID> = [
+        UUID(uuidString: "00000000-0000-0000-0000-000000000153")!,
+        UUID(uuidString: "00000000-0000-0000-0000-000000000161")!,
+        UUID(uuidString: "00000000-0000-0000-0000-000000000158")!,
+        UUID(uuidString: "00000000-0000-0000-0000-000000000164")!,
+        UUID(uuidString: "00000000-0000-0000-0000-000000000165")!
+    ]
+
     public static let defaultViolationPresets: [ViolationPreset] = [
         ViolationPreset(
             id: UUID(uuidString: "00000000-0000-0000-0000-000000000153")!,
             label: "未依規定使用方向燈",
             categoryCode: "153",
             subItemKeyword: "未依規定使用燈光",
-            defaultNotes: "車輛轉彎或變換車道時未依規定全程使用方向燈。"
+            defaultNotes: "車輛轉彎或變換車道時未依規定全程使用方向燈。",
+            group: .lightsAndSignals,
+            isPinned: true
         ),
         ViolationPreset(
             id: UUID(uuidString: "00000000-0000-0000-0000-000000000161")!,
             label: "闖紅燈",
             categoryCode: "161",
             subItemKeyword: "闖紅燈",
-            defaultNotes: "號誌紅燈亮起時仍違規超越停止線駛入路口。"
+            defaultNotes: "號誌紅燈亮起時仍違規超越停止線駛入路口。",
+            group: .lightsAndSignals,
+            isPinned: true
+        ),
+        ViolationPreset(
+            id: UUID(uuidString: "00000000-0000-0000-0000-000000001161")!,
+            label: "紅燈右轉",
+            categoryCode: "161",
+            subItemKeyword: "紅燈右轉",
+            defaultNotes: "號誌紅燈亮起時違規右轉駛入路口。",
+            group: .lightsAndSignals,
+            isPinned: false
         ),
         ViolationPreset(
             id: UUID(uuidString: "00000000-0000-0000-0000-000000000158")!,
-            label: "轉彎變換車道違規",
+            label: "跨越雙白線／槽化線",
             categoryCode: "158",
-            subItemKeyword: "轉彎或變換車道",
-            defaultNotes: "車輛未依規定車道轉彎或違規跨越雙白線變換車道。"
+            subItemKeyword: "跨越",
+            defaultNotes: "車輛行駛中違規跨越雙白實線或槽化線變換車道。",
+            group: .lanesAndTurns,
+            isPinned: true
         ),
         ViolationPreset(
-            id: UUID(uuidString: "00000000-0000-0000-0000-000000000164")!,
-            label: "違規臨時停車",
-            categoryCode: "164",
-            subItemKeyword: "臨時停車",
-            defaultNotes: "車輛於禁止臨時停車處所（紅線／路口十公尺內）違規臨時停車。"
+            id: UUID(uuidString: "00000000-0000-0000-0000-000000001158")!,
+            label: "未依規定車道轉彎（鬼切）",
+            categoryCode: "158",
+            subItemKeyword: "轉彎",
+            defaultNotes: "車輛轉彎未先駛入規定車道，或直行車佔用轉彎專用車道。",
+            group: .lanesAndTurns,
+            isPinned: false
+        ),
+        ViolationPreset(
+            id: UUID(uuidString: "00000000-0000-0000-0000-000000000156")!,
+            label: "逆向行駛／駛入來車道",
+            categoryCode: "156",
+            subItemKeyword: "來車道",
+            defaultNotes: "車輛違規跨越分向限制線駛入對向來車道逆向行駛。",
+            group: .lanesAndTurns,
+            isPinned: false
+        ),
+        ViolationPreset(
+            id: UUID(uuidString: "00000000-0000-0000-0000-000000000155")!,
+            label: "未停讓行人",
+            categoryCode: "155",
+            subItemKeyword: "行人",
+            defaultNotes: "車輛行經行人穿越道未暫停禮讓行人先行通過。",
+            group: .dangerousAndPedestrian,
+            isPinned: true
+        ),
+        ViolationPreset(
+            id: UUID(uuidString: "00000000-0000-0000-0000-000000000154")!,
+            label: "惡意逼車／驟然變換車道",
+            categoryCode: "154",
+            subItemKeyword: "迫近",
+            defaultNotes: "車輛任意以迫近、驟然變換車道或車道中驟然減速方式逼迫他車讓道。",
+            group: .dangerousAndPedestrian,
+            isPinned: false
         ),
         ViolationPreset(
             id: UUID(uuidString: "00000000-0000-0000-0000-000000000165")!,
-            label: "違規停車",
+            label: "併排／斑馬線／路口違停",
             categoryCode: "165",
             subItemKeyword: "違規停車",
-            defaultNotes: "車輛於禁止停車處所違規停車。"
+            defaultNotes: "車輛於併排、行人穿越道或交岔路口十公尺內違規停車，影響交通與視線。",
+            group: .reportableParking,
+            isPinned: true
+        ),
+        ViolationPreset(
+            id: UUID(uuidString: "00000000-0000-0000-0000-000000000149")!,
+            label: "騎機車未戴安全帽",
+            categoryCode: "149",
+            subItemKeyword: "安全帽",
+            defaultNotes: "機車駕駛人或附載座人行駛於道路未依規定戴安全帽。",
+            group: .driverBehavior,
+            isPinned: false
         )
     ]
+
+    @discardableResult
+    public func mergeDefaultViolationPresets() -> Int {
+        let existingIDs = Set(violationPresets.map(\.id))
+        let existingLabels = Set(violationPresets.map(\.label))
+        let missing = Self.defaultViolationPresets.filter { preset in
+            !existingIDs.contains(preset.id) && !existingLabels.contains(preset.label)
+        }
+        guard !missing.isEmpty else { return 0 }
+        violationPresets.append(contentsOf: missing)
+        return missing.count
+    }
 
     public func addRecentAddress(_ address: String, maxCount: Int = 15) {
         let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)

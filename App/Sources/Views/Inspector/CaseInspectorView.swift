@@ -474,6 +474,7 @@ public struct CaseInspectorView: View {
 
     private var violationSection: some View {
         let categories = portal.violationCategories
+        let pinnedPresets = violationPresets.filter(\.isPinned)
         let categoryBinding = Binding<String>(
             get: {
                 if violationCase.violationCategoryCode.isEmpty
@@ -489,14 +490,68 @@ public struct CaseInspectorView: View {
 
         return InspectorSectionCard(title: "違規事實", systemImage: "exclamationmark.bubble") {
             VStack(alignment: .leading, spacing: 8) {
+                if !pinnedPresets.isEmpty {
+                    LazyVGrid(
+                        columns: [GridItem(.adaptive(minimum: 112), spacing: 6)],
+                        alignment: .leading,
+                        spacing: 6
+                    ) {
+                        ForEach(pinnedPresets) { preset in
+                            let isActive = isViolationPresetActive(preset)
+                            Button {
+                                applyViolationPreset(preset)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: isActive ? "bolt.fill" : "pin.fill")
+                                        .font(.caption2)
+                                    Text(preset.label)
+                                        .font(.caption.weight(isActive ? .semibold : .medium))
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .foregroundStyle(isActive ? Color.accentColor : Color.primary)
+                                .background(
+                                    isActive
+                                        ? Color.accentColor.opacity(0.16)
+                                        : Color(nsColor: .quaternaryLabelColor).opacity(0.25),
+                                    in: Capsule()
+                                )
+                                .overlay(
+                                    Capsule()
+                                        .stroke(
+                                            isActive
+                                                ? Color.accentColor.opacity(0.55)
+                                                : Color(nsColor: .separatorColor).opacity(0.6),
+                                            lineWidth: 1
+                                        )
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .help("一鍵套用「\(preset.label)」（\(preset.group.rawValue)）")
+                        }
+                    }
+                }
+
                 if !violationPresets.isEmpty {
                     Menu {
-                        ForEach(violationPresets) { preset in
-                            Button(preset.label) {
-                                violationCase.violationCategoryCode = preset.categoryCode
-                                violationCase.violationSubItem = preset.subItemKeyword
-                                if !preset.defaultNotes.isEmpty {
-                                    violationCase.notes = preset.defaultNotes
+                        ForEach(ViolationPresetGroup.allCases) { group in
+                            let groupPresets = violationPresets.filter { $0.group == group }
+                            if !groupPresets.isEmpty {
+                                Section(group.rawValue) {
+                                    ForEach(groupPresets) { preset in
+                                        Button {
+                                            applyViolationPreset(preset)
+                                        } label: {
+                                            if preset.isPinned {
+                                                Label(preset.label, systemImage: "pin.fill")
+                                            } else {
+                                                Text(preset.label)
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -558,6 +613,20 @@ public struct CaseInspectorView: View {
                 }
             }
         }
+    }
+
+    private func applyViolationPreset(_ preset: ViolationPreset) {
+        violationCase.violationCategoryCode = preset.categoryCode
+        violationCase.violationSubItem = preset.subItemKeyword
+        if !preset.defaultNotes.isEmpty {
+            violationCase.notes = preset.defaultNotes
+        }
+    }
+
+    private func isViolationPresetActive(_ preset: ViolationPreset) -> Bool {
+        !preset.categoryCode.isEmpty
+            && violationCase.violationCategoryCode == preset.categoryCode
+            && violationCase.violationSubItem == preset.subItemKeyword
     }
 
     // MARK: - 6. 匯出設定與執行
