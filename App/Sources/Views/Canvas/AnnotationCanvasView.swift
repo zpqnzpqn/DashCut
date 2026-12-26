@@ -23,6 +23,8 @@ public struct AnnotationCanvasView: View {
 
     @State private var selection: CanvasSelection?
     @State private var isCropMode: Bool = false
+    @State private var isPlacingCallout: Bool = false
+    @State private var calloutDraftRect: NormalizedRect?
 
     // Snapshots captured at drag start so normalized deltas never drift or jitter.
     @State private var dragStartRect: NormalizedRect?
@@ -54,7 +56,10 @@ public struct AnnotationCanvasView: View {
         VStack(spacing: 0) {
             topToolbar
 
-            if hasInspectorContent {
+            if isPlacingCallout {
+                calloutPlacementBanner
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            } else if hasInspectorContent {
                 inspectorBar
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
@@ -62,9 +67,16 @@ public struct AnnotationCanvasView: View {
             canvasArea
         }
         .background(Self.canvasBackground)
+        .onExitCommand {
+            if isPlacingCallout {
+                cancelCalloutPlacement()
+            }
+        }
         .onChange(of: frame?.id) { _, _ in
             selection = nil
             isCropMode = false
+            isPlacingCallout = false
+            calloutDraftRect = nil
             dragStartRect = nil
             dragStartPoints = nil
         }
@@ -79,13 +91,16 @@ public struct AnnotationCanvasView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 Button {
-                    addLicensePlateCallout()
+                    toggleCalloutPlacementMode()
                 } label: {
-                    Label("+ 車牌泡泡框", systemImage: "magnifyingglass.circle.fill")
-                        .font(.system(size: 12, weight: .semibold))
+                    Label(
+                        isPlacingCallout ? "點選要放大的區域…（取消）" : "+ 車牌泡泡框",
+                        systemImage: isPlacingCallout ? "xmark.circle.fill" : "magnifyingglass.circle.fill"
+                    )
+                    .font(.system(size: 12, weight: .semibold))
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(.red)
+                .tint(isPlacingCallout ? .orange : .red)
                 .controlSize(.small)
                 .disabled(sourceImage == nil)
 
@@ -194,6 +209,36 @@ public struct AnnotationCanvasView: View {
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(Color.white.opacity(0.08))
+                .frame(height: 1)
+        }
+    }
+
+    // MARK: - Callout Placement Banner
+
+    private var calloutPlacementBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "viewfinder")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.orange)
+
+            Text("請在圖片上點擊或拖曳框選要放大的車牌位置（按 Esc 取消）")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.primary)
+
+            Spacer(minLength: 0)
+
+            Button("取消") {
+                cancelCalloutPlacement()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color.orange.opacity(0.14))
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color.orange.opacity(0.35))
                 .frame(height: 1)
         }
     }
@@ -448,6 +493,11 @@ public struct AnnotationCanvasView: View {
                         if editState.showTimestampWatermark, let badgeText = resolvedTimestampText {
                             timestampWatermarkOverlay(text: badgeText, canvasSize: fittedRect.size)
                         }
+
+                        // 7. Interactive click/drag callout placement overlay
+                        if isPlacingCallout {
+                            calloutPlacementOverlay(canvasSize: fittedRect.size)
+                        }
                     }
                     .frame(width: fittedRect.width, height: fittedRect.height, alignment: .topLeading)
                     .offset(x: fittedRect.minX, y: fittedRect.minY)
@@ -525,15 +575,14 @@ public struct AnnotationCanvasView: View {
 
             // Source Box (independently draggable & resizable)
             Rectangle()
-                .fill(Color.clear)
-                .contentShape(Rectangle())
+                .fill(Color.white.opacity(0.001))
                 .overlay {
                     Rectangle()
                         .strokeBorder(strokeColor, lineWidth: max(2.0, strokeWidth * 0.85))
                 }
                 .shadow(color: .black.opacity(0.55), radius: 2, x: 0, y: 1)
                 .frame(width: max(sourcePixelRect.width, 4), height: max(sourcePixelRect.height, 4))
-                .position(x: sourcePixelRect.midX, y: sourcePixelRect.midY)
+                .contentShape(Rectangle())
                 .onTapGesture {
                     selection = .callout(callout.id)
                 }
@@ -548,13 +597,14 @@ public struct AnnotationCanvasView: View {
                         }
                     )
                 )
+                .offset(x: sourcePixelRect.minX, y: sourcePixelRect.minY)
 
             if isSelected {
                 cornerResizeHandles(
                     pixelRect: sourcePixelRect,
                     accentColor: strokeColor,
                     canvasSize: canvasSize,
-                    minSize: 0.03,
+                    minSize: 0.025,
                     onStartSelect: { selection = .callout(callout.id) },
                     currentRect: { editState.callouts.indices.contains(index) ? editState.callouts[index].sourceRect : callout.sourceRect },
                     updateRect: { newRect in
@@ -578,7 +628,6 @@ public struct AnnotationCanvasView: View {
             }
             .shadow(color: .black.opacity(0.65), radius: 8, x: 0, y: 3)
             .frame(width: max(targetPixelRect.width, 8), height: max(targetPixelRect.height, 8))
-            .position(x: targetPixelRect.midX, y: targetPixelRect.midY)
             .contentShape(Rectangle())
             .onTapGesture {
                 selection = .callout(callout.id)
@@ -594,6 +643,7 @@ public struct AnnotationCanvasView: View {
                     }
                 )
             )
+            .offset(x: targetPixelRect.minX, y: targetPixelRect.minY)
 
             if isSelected {
                 cornerResizeHandles(
@@ -644,15 +694,14 @@ public struct AnnotationCanvasView: View {
 
             ZStack(alignment: .topLeading) {
                 Rectangle()
-                    .fill(Color.clear)
-                    .contentShape(Rectangle())
+                    .fill(Color.white.opacity(0.001))
                     .overlay {
                         Rectangle()
                             .strokeBorder(color, lineWidth: lineWidth)
                     }
                     .shadow(color: .black.opacity(0.45), radius: 2, x: 0, y: 1)
                     .frame(width: max(pixelRect.width, 6), height: max(pixelRect.height, 6))
-                    .position(x: pixelRect.midX, y: pixelRect.midY)
+                    .contentShape(Rectangle())
                     .onTapGesture {
                         selection = .shape(shape.id)
                     }
@@ -672,6 +721,7 @@ public struct AnnotationCanvasView: View {
                             }
                         )
                     )
+                    .offset(x: pixelRect.minX, y: pixelRect.minY)
 
                 if isSelected {
                     cornerResizeHandles(
@@ -715,10 +765,9 @@ public struct AnnotationCanvasView: View {
 
                 // Invisible hit box for dragging the whole arrow
                 Rectangle()
-                    .fill(Color.clear)
-                    .contentShape(Rectangle())
+                    .fill(Color.white.opacity(0.001))
                     .frame(width: bounds.width, height: bounds.height)
-                    .position(x: bounds.midX, y: bounds.midY)
+                    .contentShape(Rectangle())
                     .onTapGesture {
                         selection = .shape(shape.id)
                     }
@@ -729,10 +778,10 @@ public struct AnnotationCanvasView: View {
                             canvasSize: canvasSize
                         )
                     )
+                    .offset(x: bounds.minX, y: bounds.minY)
 
                 if isSelected {
                     ResizeHandleView(accentColor: color)
-                        .position(p1)
                         .gesture(
                             arrowEndpointGesture(
                                 index: index,
@@ -741,9 +790,9 @@ public struct AnnotationCanvasView: View {
                                 canvasSize: canvasSize
                             )
                         )
+                        .offset(x: p1.x - 12, y: p1.y - 12)
 
                     ResizeHandleView(accentColor: color)
-                        .position(p2)
                         .gesture(
                             arrowEndpointGesture(
                                 index: index,
@@ -752,6 +801,7 @@ public struct AnnotationCanvasView: View {
                                 canvasSize: canvasSize
                             )
                         )
+                        .offset(x: p2.x - 12, y: p2.y - 12)
                 }
             }
         }
@@ -781,7 +831,6 @@ public struct AnnotationCanvasView: View {
                 isSelected: isSelected
             )
             .frame(width: max(pixelRect.width, 8), height: max(pixelRect.height, 8))
-            .position(x: pixelRect.midX, y: pixelRect.midY)
             .contentShape(Rectangle())
             .onTapGesture {
                 selection = .mosaic(mosaic.id)
@@ -797,6 +846,7 @@ public struct AnnotationCanvasView: View {
                     }
                 )
             )
+            .offset(x: pixelRect.minX, y: pixelRect.minY)
 
             if isSelected {
                 cornerResizeHandles(
@@ -834,6 +884,8 @@ public struct AnnotationCanvasView: View {
 
             // Crop frame border + optional rule-of-thirds grid
             ZStack {
+                Color.white.opacity(0.001)
+
                 if isCropMode {
                     Path { path in
                         let thirdW = pixelRect.width / 3.0
@@ -854,7 +906,6 @@ public struct AnnotationCanvasView: View {
                     .strokeBorder(Color.white, lineWidth: isCropMode ? 2 : 1.5)
             }
             .frame(width: max(pixelRect.width, 8), height: max(pixelRect.height, 8))
-            .position(x: pixelRect.midX, y: pixelRect.midY)
             .contentShape(Rectangle())
             .allowsHitTesting(isCropMode)
             .gesture(
@@ -867,6 +918,7 @@ public struct AnnotationCanvasView: View {
                     }
                 )
             )
+            .offset(x: pixelRect.minX, y: pixelRect.minY)
 
             if isCropMode {
                 cornerResizeHandles(
@@ -922,6 +974,89 @@ public struct AnnotationCanvasView: View {
             .allowsHitTesting(false)
     }
 
+    // MARK: - Callout Placement Overlay
+
+    @ViewBuilder
+    private func calloutPlacementOverlay(canvasSize: CGSize) -> some View {
+        ZStack(alignment: .topLeading) {
+            Color.white.opacity(0.001)
+                .frame(width: canvasSize.width, height: canvasSize.height)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                        .onChanged { value in
+                            guard canvasSize.width > 0, canvasSize.height > 0 else { return }
+                            let distance = hypot(
+                                value.location.x - value.startLocation.x,
+                                value.location.y - value.startLocation.y
+                            )
+                            if distance >= 4 {
+                                calloutDraftRect = normalizedDraftRect(
+                                    from: value.startLocation,
+                                    to: value.location,
+                                    in: canvasSize
+                                )
+                            } else {
+                                calloutDraftRect = nil
+                            }
+                        }
+                        .onEnded { value in
+                            guard canvasSize.width > 0, canvasSize.height > 0 else {
+                                cancelCalloutPlacement()
+                                return
+                            }
+                            let distance = hypot(
+                                value.location.x - value.startLocation.x,
+                                value.location.y - value.startLocation.y
+                            )
+                            let sourceRect: NormalizedRect
+                            if distance < 10 {
+                                let centerX = min(max(Double(value.location.x / canvasSize.width), 0.0), 1.0)
+                                let centerY = min(max(Double(value.location.y / canvasSize.height), 0.0), 1.0)
+                                let defaultWidth = 0.14
+                                let defaultHeight = 0.08
+                                let originX = min(max(centerX - defaultWidth / 2.0, 0.0), 1.0 - defaultWidth)
+                                let originY = min(max(centerY - defaultHeight / 2.0, 0.0), 1.0 - defaultHeight)
+                                sourceRect = NormalizedRect(
+                                    x: originX,
+                                    y: originY,
+                                    width: defaultWidth,
+                                    height: defaultHeight
+                                )
+                            } else {
+                                let rawRect = normalizedDraftRect(
+                                    from: value.startLocation,
+                                    to: value.location,
+                                    in: canvasSize
+                                )
+                                sourceRect = rawRect.clamped(minSize: 0.03)
+                            }
+                            commitPlacedCallout(sourceRect: sourceRect)
+                        }
+                )
+
+            if let draftRect = calloutDraftRect {
+                let pixelRect = AnnotationGeometry.pixelRect(
+                    from: draftRect,
+                    imageSize: canvasSize,
+                    origin: .topLeft
+                )
+                Rectangle()
+                    .fill(Color.red.opacity(0.12))
+                    .overlay {
+                        Rectangle()
+                            .strokeBorder(
+                                Color.red,
+                                style: StrokeStyle(lineWidth: 2, dash: [6, 4])
+                            )
+                    }
+                    .frame(width: max(pixelRect.width, 2), height: max(pixelRect.height, 2))
+                    .offset(x: pixelRect.minX, y: pixelRect.minY)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
     // MARK: - Shared Corner Handles & Gestures
 
     @ViewBuilder
@@ -937,7 +1072,6 @@ public struct AnnotationCanvasView: View {
         ForEach(ResizeCorner.allCases, id: \.self) { corner in
             let handlePoint = cornerPosition(for: corner, in: pixelRect)
             ResizeHandleView(accentColor: accentColor)
-                .position(handlePoint)
                 .gesture(
                     DragGesture(minimumDistance: 1, coordinateSpace: .named(Self.canvasCoordinateSpace))
                         .onChanged { value in
@@ -962,6 +1096,7 @@ public struct AnnotationCanvasView: View {
                             onCommitEdit(editState)
                         }
                 )
+                .offset(x: handlePoint.x - 12, y: handlePoint.y - 12)
         }
     }
 
@@ -1070,21 +1205,26 @@ public struct AnnotationCanvasView: View {
 
     // MARK: - Actions
 
-    private func addLicensePlateCallout() {
-        let offset = Double(editState.callouts.count % 4) * 0.035
-        let sourceRect = NormalizedRect(
-            x: 0.42 + offset,
-            y: 0.56 + offset * 0.5,
-            width: 0.16,
-            height: 0.10
-        ).clamped(minSize: 0.04)
-        let targetRect = NormalizedRect(
-            x: 0.30 + offset,
-            y: 0.12 + offset * 0.5,
-            width: 0.38,
-            height: 0.24
-        ).clamped(minSize: 0.10)
+    private func toggleCalloutPlacementMode() {
+        if isPlacingCallout {
+            cancelCalloutPlacement()
+        } else {
+            isPlacingCallout = true
+            calloutDraftRect = nil
+            isCropMode = false
+            if selection == .crop {
+                selection = nil
+            }
+        }
+    }
 
+    private func cancelCalloutPlacement() {
+        isPlacingCallout = false
+        calloutDraftRect = nil
+    }
+
+    private func commitPlacedCallout(sourceRect: NormalizedRect) {
+        let targetRect = smartTargetRect(for: sourceRect)
         let newCallout = MagnifierCallout(
             sourceRect: sourceRect,
             targetRect: targetRect,
@@ -1095,13 +1235,71 @@ public struct AnnotationCanvasView: View {
             sharpenIntensity: 0.6
         )
 
+        isPlacingCallout = false
+        calloutDraftRect = nil
         isCropMode = false
         editState.callouts.append(newCallout)
         selection = .callout(newCallout.id)
         onCommitEdit(editState)
     }
 
+    private func smartTargetRect(for sourceRect: NormalizedRect) -> NormalizedRect {
+        let targetWidth = min(max(sourceRect.width * 2.4, 0.26), 0.52)
+        let targetHeight = min(max(sourceRect.height * 2.4, 0.15), 0.34)
+        let gap = 0.06
+        let margin = 0.02
+
+        let sourceMidX = sourceRect.x + sourceRect.width / 2.0
+        let targetX = min(
+            max(sourceMidX - targetWidth / 2.0, margin),
+            max(margin, 1.0 - targetWidth - margin)
+        )
+
+        let preferredAboveY = sourceRect.minY - gap - targetHeight
+        let preferredBelowY = sourceRect.maxY + gap
+
+        let targetY: Double
+        if preferredAboveY >= margin {
+            targetY = preferredAboveY
+        } else if preferredBelowY + targetHeight <= 1.0 - margin {
+            targetY = preferredBelowY
+        } else {
+            let spaceAbove = sourceRect.minY
+            let spaceBelow = 1.0 - sourceRect.maxY
+            if spaceAbove >= spaceBelow {
+                targetY = max(0.0, preferredAboveY)
+            } else {
+                targetY = min(1.0 - targetHeight, preferredBelowY)
+            }
+        }
+
+        return NormalizedRect(
+            x: min(max(targetX, 0.0), max(0.0, 1.0 - targetWidth)),
+            y: min(max(targetY, 0.0), max(0.0, 1.0 - targetHeight)),
+            width: targetWidth,
+            height: targetHeight
+        )
+    }
+
+    private func normalizedDraftRect(
+        from start: CGPoint,
+        to end: CGPoint,
+        in canvasSize: CGSize
+    ) -> NormalizedRect {
+        let x1 = min(max(Double(start.x / canvasSize.width), 0.0), 1.0)
+        let y1 = min(max(Double(start.y / canvasSize.height), 0.0), 1.0)
+        let x2 = min(max(Double(end.x / canvasSize.width), 0.0), 1.0)
+        let y2 = min(max(Double(end.y / canvasSize.height), 0.0), 1.0)
+        return NormalizedRect(
+            x: min(x1, x2),
+            y: min(y1, y2),
+            width: abs(x2 - x1),
+            height: abs(y2 - y1)
+        )
+    }
+
     private func toggleCropMode() {
+        cancelCalloutPlacement()
         if isCropMode {
             isCropMode = false
             if selection == .crop {
@@ -1118,6 +1316,7 @@ public struct AnnotationCanvasView: View {
     }
 
     private func resetCrop() {
+        cancelCalloutPlacement()
         isCropMode = false
         if selection == .crop {
             selection = nil
@@ -1128,6 +1327,7 @@ public struct AnnotationCanvasView: View {
     }
 
     private func addRectangleAnnotation() {
+        cancelCalloutPlacement()
         let offset = Double(editState.shapes.count % 4) * 0.03
         let start = NormalizedPoint(x: 0.35 + offset, y: 0.35 + offset).clamped()
         let end = NormalizedPoint(x: 0.65 + offset, y: 0.60 + offset).clamped()
@@ -1147,6 +1347,7 @@ public struct AnnotationCanvasView: View {
     }
 
     private func addArrowAnnotation() {
+        cancelCalloutPlacement()
         let offset = Double(editState.shapes.count % 4) * 0.03
         let start = NormalizedPoint(x: 0.32 + offset, y: 0.30 + offset).clamped()
         let end = NormalizedPoint(x: 0.56 + offset, y: 0.52 + offset).clamped()
@@ -1166,6 +1367,7 @@ public struct AnnotationCanvasView: View {
     }
 
     private func addMosaicAnnotation() {
+        cancelCalloutPlacement()
         let offset = Double(editState.mosaics.count % 4) * 0.03
         let rect = NormalizedRect(
             x: 0.40 + offset,
