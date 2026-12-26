@@ -25,6 +25,7 @@ public struct AnnotationCanvasView: View {
     @State private var isCropMode: Bool = false
     @State private var isPlacingCallout: Bool = false
     @State private var calloutDraftRect: NormalizedRect?
+    @State private var isViewVisible: Bool = false
 
     // Snapshots captured at drag start so normalized deltas never drift or jitter.
     @State private var dragStartRect: NormalizedRect?
@@ -68,6 +69,17 @@ public struct AnnotationCanvasView: View {
             canvasArea
         }
         .background(Self.canvasBackground)
+        .background(
+            AnnotationKeyDownMonitor(isEnabled: isViewVisible && sourceImage != nil) { event in
+                handleKeyDown(event)
+            }
+        )
+        .onAppear {
+            isViewVisible = true
+        }
+        .onDisappear {
+            isViewVisible = false
+        }
         .onExitCommand {
             if isPlacingCallout {
                 cancelCalloutPlacement()
@@ -105,6 +117,7 @@ public struct AnnotationCanvasView: View {
                 .tint(isPlacingCallout ? .orange : .red)
                 .controlSize(.small)
                 .disabled(sourceImage == nil)
+                .help("點選或拖曳建立車牌泡泡框 (B)")
 
                 Divider()
                     .frame(height: 18)
@@ -119,6 +132,7 @@ public struct AnnotationCanvasView: View {
                 .tint(isCropMode || editState.cropRect != nil ? .accentColor : .secondary)
                 .controlSize(.small)
                 .disabled(sourceImage == nil)
+                .help("開關裁切模式 (K)")
 
                 if editState.cropRect != nil {
                     Button("重設裁切") {
@@ -126,6 +140,7 @@ public struct AnnotationCanvasView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .help("重設裁切範圍 (選取裁切框後按 ⌫ / ⌦)")
                 }
 
                 Divider()
@@ -140,6 +155,7 @@ public struct AnnotationCanvasView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .disabled(sourceImage == nil)
+                .help("新增重點紅框 (R)")
 
                 Button {
                     addArrowAnnotation()
@@ -150,6 +166,7 @@ public struct AnnotationCanvasView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .disabled(sourceImage == nil)
+                .help("新增指向箭頭 (A)")
 
                 Button {
                     addMosaicAnnotation()
@@ -160,6 +177,7 @@ public struct AnnotationCanvasView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .disabled(sourceImage == nil)
+                .help("新增隱私馬賽克 (M)")
 
                 Divider()
                     .frame(height: 18)
@@ -174,6 +192,7 @@ public struct AnnotationCanvasView: View {
                 .tint(editState.showTimestampWatermark ? .accentColor : .secondary)
                 .controlSize(.small)
                 .disabled(sourceImage == nil)
+                .help("開關時間浮水印 (T)")
 
                 Divider()
                     .frame(height: 18)
@@ -234,6 +253,7 @@ public struct AnnotationCanvasView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+            .help("取消建立車牌泡泡框 (Esc)")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
@@ -291,6 +311,7 @@ public struct AnnotationCanvasView: View {
             .buttonStyle(.bordered)
             .tint(.red)
             .controlSize(.small)
+            .help("刪除選取的標註 (⌫ / ⌦)")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
@@ -1582,5 +1603,153 @@ public struct AnnotationCanvasView: View {
             return String(format: "%02d:%02d", minutes, secs)
         }
         return nil
+    }
+
+    // MARK: - Keyboard Shortcuts
+
+    private func handleKeyDown(_ event: NSEvent) -> NSEvent? {
+        guard sourceImage != nil else { return event }
+
+        let disallowedModifiers: NSEvent.ModifierFlags = [.command, .option, .control]
+        if !event.modifierFlags.intersection(disallowedModifiers).isEmpty {
+            return event
+        }
+
+        // Backspace (51) or Forward Delete (117)
+        if event.keyCode == 51 || event.keyCode == 117 {
+            switch selection {
+            case .callout, .shape, .mosaic:
+                deleteSelectedAnnotation()
+                return nil
+            case .crop:
+                resetCrop()
+                return nil
+            case .none:
+                return event
+            }
+        }
+
+        // Escape (53)
+        if event.keyCode == 53 {
+            if isPlacingCallout {
+                cancelCalloutPlacement()
+                return nil
+            }
+            if isCropMode {
+                isCropMode = false
+                if selection == .crop {
+                    selection = nil
+                }
+                return nil
+            }
+            if selection != nil {
+                selection = nil
+                return nil
+            }
+            return event
+        }
+
+        guard let key = event.charactersIgnoringModifiers?.lowercased() else {
+            return event
+        }
+
+        switch key {
+        case "b":
+            toggleCalloutPlacementMode()
+            return nil
+        case "k":
+            toggleCropMode()
+            return nil
+        case "r":
+            addRectangleAnnotation()
+            return nil
+        case "a":
+            addArrowAnnotation()
+            return nil
+        case "m":
+            addMosaicAnnotation()
+            return nil
+        case "t":
+            toggleTimestampWatermark()
+            return nil
+        default:
+            return event
+        }
+    }
+}
+
+// MARK: - Local KeyDown Monitor (Guarded against NSTextView / WKWebView)
+
+@MainActor
+private struct AnnotationKeyDownMonitor: NSViewRepresentable {
+    let isEnabled: Bool
+    let onKeyDown: @MainActor (NSEvent) -> NSEvent?
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(isEnabled: isEnabled, onKeyDown: onKeyDown)
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        context.coordinator.hostView = view
+        context.coordinator.syncMonitorState()
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.hostView = nsView
+        context.coordinator.isEnabled = isEnabled
+        context.coordinator.onKeyDown = onKeyDown
+        context.coordinator.syncMonitorState()
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        coordinator.uninstall()
+    }
+
+    @MainActor
+    final class Coordinator {
+        weak var hostView: NSView?
+        var isEnabled: Bool
+        var onKeyDown: @MainActor (NSEvent) -> NSEvent?
+        private var monitor: Any?
+
+        init(isEnabled: Bool, onKeyDown: @escaping @MainActor (NSEvent) -> NSEvent?) {
+            self.isEnabled = isEnabled
+            self.onKeyDown = onKeyDown
+        }
+
+        func syncMonitorState() {
+            if isEnabled {
+                installIfNeeded()
+            } else {
+                uninstall()
+            }
+        }
+
+        private func installIfNeeded() {
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, self.isEnabled else { return event }
+                guard let hostWindow = self.hostView?.window,
+                      hostWindow.isKeyWindow,
+                      event.window === hostWindow else {
+                    return event
+                }
+                let responder = NSApp.keyWindow?.firstResponder
+                if responder is NSTextView { return event }
+                if let view = responder as? NSView, String(describing: type(of: view)).contains("WK") {
+                    return event
+                }
+                return self.onKeyDown(event)
+            }
+        }
+
+        func uninstall() {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+        }
     }
 }

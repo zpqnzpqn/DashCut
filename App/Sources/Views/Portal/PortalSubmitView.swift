@@ -107,7 +107,8 @@ public struct PortalSubmitView: View {
                 } label: {
                     Label("開啟聲明頁", systemImage: "safari")
                 }
-                .help("載入 \(portal.displayName) 聲明頁（Statement.aspx）")
+                .keyboardShortcut("r", modifiers: .command)
+                .help("重新載入聲明頁 (⌘R)")
 
                 Button {
                     runAcceptStatementScript()
@@ -115,7 +116,8 @@ public struct PortalSubmitView: View {
                     Label("1. 自動勾選同意", systemImage: "checkmark.square")
                 }
                 .disabled(isRunningScript)
-                .help("自動勾選聲明頁同意項目並前往檢舉表單")
+                .keyboardShortcut("1", modifiers: [.command, .option])
+                .help("自動勾選同意聲明 (⌥⌘1)")
 
                 Button {
                     runAutoFillScript()
@@ -124,7 +126,8 @@ public struct PortalSubmitView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(isRunningScript)
-                .help("自動填入檢舉人資料與違規案件內容，並捲動至驗證碼欄位")
+                .keyboardShortcut("2", modifiers: [.command, .option])
+                .help("自動填入本案資料 (⌥⌘2)")
 
                 Divider()
                     .frame(height: 20)
@@ -209,6 +212,7 @@ public struct PortalSubmitView: View {
                 }
                 .controlSize(.small)
                 .disabled(exportedFileCount == 0 || remainingFileCount == exportedFileCount)
+                .help("將本案所有匯出檔案重新放回自動餵檔佇列")
             } else {
                 Label("尚未匯出本案佐證檔案，點選網頁上傳時將開啟檔案選擇器", systemImage: "info.circle")
                     .font(.caption)

@@ -1,5 +1,7 @@
+import AppKit
 import DashCutCore
 import SwiftUI
+import WebKit
 
 /// Main 3-column macOS workspace hosting the Media Sidebar, Center Stage
 /// (Timeline / Annotation Canvas / Portal Submit), and Right Case Inspector.
@@ -10,6 +12,7 @@ struct MainWorkspaceView: View {
     @State private var isInspectorVisible: Bool = true
     @State private var isSidebarVisible: Bool = true
     @State private var showNewCaseConfirmation: Bool = false
+    @State private var keyDownMonitor: Any?
 
     var body: some View {
         HSplitView {
@@ -18,6 +21,7 @@ struct MainWorkspaceView: View {
                     clips: viewModel.clips,
                     capturedFrames: viewModel.capturedFrames,
                     frameImages: viewModel.frameImages,
+                    selectedClipID: viewModel.selectedClipID,
                     selectedFrameID: viewModel.selectedFrameID,
                     isImportingVideos: viewModel.isImportingVideos,
                     onImportVideosButton: {
@@ -28,8 +32,8 @@ struct MainWorkspaceView: View {
                             await viewModel.importVideos(urls: urls)
                         }
                     },
-                    onSelectTimeline: {
-                        viewModel.activeStep = .timeline
+                    onSelectClip: { clip in
+                        viewModel.selectClip(clip)
                     },
                     onMoveClips: { source, destination in
                         viewModel.moveClips(fromOffsets: source, toOffset: destination)
@@ -85,8 +89,11 @@ struct MainWorkspaceView: View {
                 .frame(minWidth: 300, idealWidth: 340, maxWidth: 420)
             }
         }
-        .background {
-            keyboardShortcutBridge
+        .onAppear {
+            installKeyDownMonitor()
+        }
+        .onDisappear {
+            removeKeyDownMonitor()
         }
         .toolbar {
             ToolbarItem(placement: .navigation) {
@@ -97,7 +104,8 @@ struct MainWorkspaceView: View {
                 } label: {
                     Image(systemName: "sidebar.left")
                 }
-                .help(isSidebarVisible ? "隱藏左側媒體清單" : "顯示左側媒體清單")
+                .keyboardShortcut("s", modifiers: [.command, .option])
+                .help(isSidebarVisible ? "隱藏左側媒體清單 (⌥⌘S)" : "顯示左側媒體清單 (⌥⌘S)")
             }
 
             ToolbarItem(placement: .principal) {
@@ -109,6 +117,7 @@ struct MainWorkspaceView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .frame(width: 340)
+                .help("切換作業步驟：① 剪輯抓圖 (⌘1) · ② 圖片加工 (⌘2) · ③ 送出檢舉 (⌘3)")
             }
 
             ToolbarItemGroup(placement: .primaryAction) {
@@ -128,7 +137,8 @@ struct MainWorkspaceView: View {
                 } label: {
                     Image(systemName: "sidebar.right")
                 }
-                .help(isInspectorVisible ? "隱藏右側案件表單" : "顯示右側案件表單")
+                .keyboardShortcut("i", modifiers: [.command, .option])
+                .help(isInspectorVisible ? "隱藏右側案件表單 (⌥⌘I)" : "顯示右側案件表單 (⌥⌘I)")
             }
         }
         .onChange(of: viewModel.activeStep) { oldStep, newStep in
@@ -271,27 +281,61 @@ struct MainWorkspaceView: View {
         }
     }
 
-    // MARK: - Hidden Keyboard Shortcut Bridge
+    // MARK: - Local Key Monitor (Sidebar Delete)
 
-    @ViewBuilder
-    private var keyboardShortcutBridge: some View {
-        if viewModel.activeStep == .timeline && !viewModel.clips.isEmpty {
-            Group {
-                Button("") {
-                    viewModel.stepFrames(-5)
+    private func installKeyDownMonitor() {
+        guard keyDownMonitor == nil else { return }
+        let vm = viewModel
+        keyDownMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let keyCode = event.keyCode
+            let modifierFlags = event.modifierFlags
+            let handled = MainActor.assumeIsolated { () -> Bool in
+                // Ignore key events while typing in text inputs or interacting with WKWebView.
+                if Self.isTextInputOrWebViewFocused() {
+                    return false
                 }
-                .keyboardShortcut(.leftArrow, modifiers: .shift)
 
-                Button("") {
-                    viewModel.stepFrames(5)
+                // Only handle Backspace (51) or Forward Delete (117) without modifier keys.
+                let isDeleteKey = keyCode == 51 || keyCode == 117
+                let hasModifiers = !modifierFlags.intersection([.command, .option, .control]).isEmpty
+                guard isDeleteKey, !hasModifiers else {
+                    return false
                 }
-                .keyboardShortcut(.rightArrow, modifiers: .shift)
+
+                // Never delete a captured frame while on .canvas (⌫/⌦ belongs to canvas annotations).
+                // Allow deleting a selected sidebar clip or frame only while on .timeline.
+                guard vm.activeStep == .timeline else {
+                    return false
+                }
+
+                return vm.deleteSelectedSidebarItem()
             }
-            .labelsHidden()
-            .opacity(0)
-            .frame(width: 0, height: 0)
-            .allowsHitTesting(false)
+            return handled ? nil : event
         }
+    }
+
+    private func removeKeyDownMonitor() {
+        if let monitor = keyDownMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyDownMonitor = nil
+        }
+    }
+
+    private static func isTextInputOrWebViewFocused() -> Bool {
+        guard let responder = NSApp.keyWindow?.firstResponder else { return false }
+        if responder is NSTextView || responder is NSTextField || responder is WKWebView {
+            return true
+        }
+        if let view = responder as? NSView {
+            var current: NSView? = view
+            while let candidate = current {
+                if candidate is WKWebView || candidate is NSTextView {
+                    return true
+                }
+                current = candidate.superview
+            }
+        }
+        return false
     }
 
     // MARK: - Helpers

@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import AVKit
 import DashCutCore
@@ -31,6 +32,7 @@ struct VideoTimelineView: View {
     @State private var isLoupeEnabled: Bool = false
     @State private var loupeZoomFactor: CGFloat = 3.0
     @State private var hoverLocation: CGPoint?
+    @State private var isViewVisible: Bool = false
 
     private static let canvasBackground = Color(nsColor: .underPageBackgroundColor)
     private static let panelBackground = Color(nsColor: .controlBackgroundColor)
@@ -100,8 +102,17 @@ struct VideoTimelineView: View {
                 .background(Self.filmstripBackground)
         }
         .background(Self.canvasBackground)
+        .background(
+            TimelineKeyDownMonitor(isEnabled: isViewVisible && !clips.isEmpty) { event in
+                handleKeyDown(event)
+            }
+        )
         .onAppear {
+            isViewVisible = true
             isPlaying = player.timeControlStatus == .playing
+        }
+        .onDisappear {
+            isViewVisible = false
         }
         .onReceive(
             player.publisher(for: \.timeControlStatus)
@@ -438,9 +449,8 @@ struct VideoTimelineView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.regular)
-                .keyboardShortcut("i", modifiers: [])
                 .disabled(clips.isEmpty)
-                .help("將目前時間設為裁切起點 (快捷鍵 I)")
+                .help("將目前時間設為裁切起點 (I)")
 
                 Button(action: onSetTrimEnd) {
                     Label("設終點 (O)", systemImage: "bracket.square.right")
@@ -448,9 +458,8 @@ struct VideoTimelineView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.regular)
-                .keyboardShortcut("o", modifiers: [])
                 .disabled(clips.isEmpty)
-                .help("將目前時間設為裁切終點 (快捷鍵 O)")
+                .help("將目前時間設為裁切終點 (O)")
             }
 
             Spacer(minLength: 8)
@@ -467,7 +476,7 @@ struct VideoTimelineView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.regular)
                 .disabled(clips.isEmpty)
-                .help("倒退 5 格")
+                .help("倒退 5 格 (⇧←)")
 
                 Button {
                     onStepFrames(-1)
@@ -482,9 +491,8 @@ struct VideoTimelineView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.regular)
-                .keyboardShortcut(.leftArrow, modifiers: [])
                 .disabled(clips.isEmpty)
-                .help("上一格 (快捷鍵 ←)")
+                .help("上一格 (←)")
 
                 Button(action: onTogglePlayPause) {
                     Image(systemName: isPlaying ? "pause.fill" : "play.fill")
@@ -493,9 +501,8 @@ struct VideoTimelineView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.regular)
-                .keyboardShortcut(.space, modifiers: [])
                 .disabled(clips.isEmpty)
-                .help(isPlaying ? "暫停 (空白鍵)" : "播放 (空白鍵)")
+                .help(isPlaying ? "暫停 (Space)" : "播放 (Space)")
 
                 Button {
                     onStepFrames(1)
@@ -510,9 +517,8 @@ struct VideoTimelineView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.regular)
-                .keyboardShortcut(.rightArrow, modifiers: [])
                 .disabled(clips.isEmpty)
-                .help("下一格 (快捷鍵 →)")
+                .help("下一格 (→)")
 
                 Button {
                     onStepFrames(5)
@@ -524,7 +530,7 @@ struct VideoTimelineView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.regular)
                 .disabled(clips.isEmpty)
-                .help("前進 5 格")
+                .help("前進 5 格 (⇧→)")
             }
 
             Spacer(minLength: 8)
@@ -539,7 +545,7 @@ struct VideoTimelineView: View {
                     .toggleStyle(.button)
                     .controlSize(.regular)
                     .disabled(clips.isEmpty)
-                    .help("開啟像素放大鏡，於暫停畫面檢視車牌清晰度")
+                    .help("開關像素放大鏡，於暫停畫面檢視車牌清晰度 (L)")
 
                     if isLoupeEnabled {
                         Button {
@@ -570,9 +576,8 @@ struct VideoTimelineView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.regular)
-                .keyboardShortcut("c", modifiers: [])
                 .disabled(clips.isEmpty || isExtractingFrame)
-                .help("擷取目前影格並加入舉證照片清單 (快捷鍵 C)")
+                .help("擷取目前影格並加入舉證照片清單 (C)")
             }
         }
         .padding(.horizontal, 16)
@@ -587,6 +592,56 @@ struct VideoTimelineView: View {
             loupeZoomFactor = 5.0
         default:
             loupeZoomFactor = 2.0
+        }
+    }
+
+    // MARK: - Keyboard Shortcuts
+
+    private func handleKeyDown(_ event: NSEvent) -> NSEvent? {
+        guard !clips.isEmpty else { return event }
+
+        let disallowedModifiers: NSEvent.ModifierFlags = [.command, .option, .control]
+        if !event.modifierFlags.intersection(disallowedModifiers).isEmpty {
+            return event
+        }
+
+        let isShift = event.modifierFlags.contains(.shift)
+
+        switch event.keyCode {
+        case 49: // Space
+            onTogglePlayPause()
+            return nil
+        case 123: // Left Arrow
+            onStepFrames(isShift ? -5 : -1)
+            return nil
+        case 124: // Right Arrow
+            onStepFrames(isShift ? 5 : 1)
+            return nil
+        default:
+            break
+        }
+
+        guard let key = event.charactersIgnoringModifiers?.lowercased() else {
+            return event
+        }
+
+        switch key {
+        case "i":
+            onSetTrimStart()
+            return nil
+        case "o":
+            onSetTrimEnd()
+            return nil
+        case "c":
+            if !isExtractingFrame {
+                onCaptureFrame()
+            }
+            return nil
+        case "l":
+            isLoupeEnabled.toggle()
+            return nil
+        default:
+            return event
         }
     }
 
@@ -1029,6 +1084,82 @@ private enum TimelineTimeFormatter {
             return String(format: "%d:%02d:%02d.%02d", hours, mins, secs, centiseconds)
         } else {
             return String(format: "%02d:%02d.%02d", mins, secs, centiseconds)
+        }
+    }
+}
+
+// MARK: - Local KeyDown Monitor (Guarded against NSTextView / WKWebView)
+
+@MainActor
+private struct TimelineKeyDownMonitor: NSViewRepresentable {
+    let isEnabled: Bool
+    let onKeyDown: @MainActor (NSEvent) -> NSEvent?
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(isEnabled: isEnabled, onKeyDown: onKeyDown)
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        context.coordinator.hostView = view
+        context.coordinator.syncMonitorState()
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.hostView = nsView
+        context.coordinator.isEnabled = isEnabled
+        context.coordinator.onKeyDown = onKeyDown
+        context.coordinator.syncMonitorState()
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        coordinator.uninstall()
+    }
+
+    @MainActor
+    final class Coordinator {
+        weak var hostView: NSView?
+        var isEnabled: Bool
+        var onKeyDown: @MainActor (NSEvent) -> NSEvent?
+        private var monitor: Any?
+
+        init(isEnabled: Bool, onKeyDown: @escaping @MainActor (NSEvent) -> NSEvent?) {
+            self.isEnabled = isEnabled
+            self.onKeyDown = onKeyDown
+        }
+
+        func syncMonitorState() {
+            if isEnabled {
+                installIfNeeded()
+            } else {
+                uninstall()
+            }
+        }
+
+        private func installIfNeeded() {
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, self.isEnabled else { return event }
+                guard let hostWindow = self.hostView?.window,
+                      hostWindow.isKeyWindow,
+                      event.window === hostWindow else {
+                    return event
+                }
+                let responder = NSApp.keyWindow?.firstResponder
+                if responder is NSTextView { return event }
+                if let view = responder as? NSView, String(describing: type(of: view)).contains("WK") {
+                    return event
+                }
+                return self.onKeyDown(event)
+            }
+        }
+
+        func uninstall() {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
         }
     }
 }

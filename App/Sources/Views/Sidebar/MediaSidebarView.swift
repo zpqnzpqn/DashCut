@@ -10,12 +10,13 @@ struct MediaSidebarView: View {
     let clips: [VideoClip]
     let capturedFrames: [CapturedFrame]
     let frameImages: [UUID: NSImage]
+    let selectedClipID: UUID?
     let selectedFrameID: UUID?
     let isImportingVideos: Bool
 
     let onImportVideosButton: () -> Void
     let onDropVideoURLs: ([URL]) -> Void
-    let onSelectTimeline: () -> Void
+    let onSelectClip: (VideoClip) -> Void
     let onMoveClips: (IndexSet, Int) -> Void
     let onRemoveClip: (UUID) -> Void
     let onSelectFrame: (CapturedFrame) -> Void
@@ -82,7 +83,9 @@ struct MediaSidebarView: View {
     }
 
     private func clipRow(clip: VideoClip, index: Int) -> some View {
-        HStack(spacing: 8) {
+        let isSelected = selectedClipID == clip.id
+
+        return HStack(spacing: 8) {
             Text("\(index)")
                 .font(.caption2.monospacedDigit().weight(.semibold))
                 .foregroundStyle(.secondary)
@@ -126,12 +129,17 @@ struct MediaSidebarView: View {
                     .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
-            .help("移除此影片片段")
+            .help("移除此影片片段 (選取後可按 ⌫ / ⌦)")
         }
         .padding(.vertical, 3)
+        .padding(.horizontal, 4)
+        .background(
+            isSelected ? Color.accentColor.opacity(0.14) : Color.clear,
+            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+        )
         .contentShape(Rectangle())
         .onTapGesture {
-            onSelectTimeline()
+            onSelectClip(clip)
         }
     }
 
@@ -229,7 +237,7 @@ struct MediaSidebarView: View {
                     .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
-            .help("刪除此證據影格")
+            .help("刪除此證據影格 (選取後可按 ⌫ / ⌦)")
         }
         .padding(.vertical, 3)
         .padding(.horizontal, 4)
@@ -254,6 +262,7 @@ struct MediaSidebarView: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.regular)
             .disabled(isImportingVideos)
+            .help("匯入影片 (⌘O)")
         }
         .padding(10)
         .background(.bar)

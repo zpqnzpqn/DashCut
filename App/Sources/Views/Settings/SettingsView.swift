@@ -111,6 +111,7 @@ private struct GeneralExportSettingsTab: View {
                         Button("選擇資料夾…") {
                             chooseOutputDirectory()
                         }
+                        .help("選擇預設匯出案件的根目錄資料夾")
                     }
                 }
 
@@ -122,6 +123,7 @@ private struct GeneralExportSettingsTab: View {
                             Button("自動偵測") {
                                 autoDetectFFmpeg()
                             }
+                            .help("自動搜尋系統中已安裝的 FFmpeg 執行檔路徑")
                         }
 
                         HStack(spacing: 6) {
@@ -279,11 +281,13 @@ private struct ReporterProfileSettingsTab: View {
                                 saveIDNumberToKeychain()
                             }
                             .disabled(!hasUnsavedIDChanges)
+                            .help("將身分證字號加密儲存至本機 macOS 鑰匙圈")
 
                             if !persistedIDNumber.isEmpty || !idNumberInput.isEmpty {
                                 Button("清除", role: .destructive) {
                                     deleteIDNumberFromKeychain()
                                 }
+                                .help("從本機 macOS 鑰匙圈移除已儲存的身分證字號")
                             }
                         }
 
@@ -409,6 +413,9 @@ private struct PresetsSettingsTab: View {
     @Bindable var settings: AppSettings
 
     @State private var activeSection: PresetSection = .locations
+    @State private var selectedLocationID: UUID?
+    @State private var selectedViolationID: UUID?
+    @State private var isTabVisible: Bool = false
     @State private var editingLocation: LocationPreset?
     @State private var isCreatingLocation: Bool = false
     @State private var editingViolation: ViolationPreset?
@@ -430,8 +437,10 @@ private struct PresetsSettingsTab: View {
                 if activeSection == .violations {
                     Button("重設預設範本") {
                         settings.violationPresets = AppSettings.defaultViolationPresets
+                        selectedViolationID = nil
                     }
                     .controlSize(.small)
+                    .help("還原為內建的常用違規範本清單")
                 }
 
                 Button {
@@ -445,6 +454,7 @@ private struct PresetsSettingsTab: View {
                     Label("新增", systemImage: "plus")
                 }
                 .controlSize(.small)
+                .help(activeSection == .locations ? "新增常用地點範本" : "新增常用違規範本")
             }
             .padding(.horizontal, 16)
             .padding(.top, 14)
@@ -459,6 +469,17 @@ private struct PresetsSettingsTab: View {
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 14)
+        }
+        .background(
+            PresetsKeyDownMonitor(isEnabled: isTabVisible) { event in
+                handleKeyDown(event)
+            }
+        )
+        .onAppear {
+            isTabVisible = true
+        }
+        .onDisappear {
+            isTabVisible = false
         }
         .sheet(isPresented: $isCreatingLocation) {
             LocationPresetEditorSheet(preset: nil) { created in
@@ -501,7 +522,7 @@ private struct PresetsSettingsTab: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
         } else {
-            List {
+            List(selection: $selectedLocationID) {
                 ForEach(settings.locationPresets) { preset in
                     HStack(alignment: .center, spacing: 10) {
                         VStack(alignment: .leading, spacing: 3) {
@@ -536,17 +557,25 @@ private struct PresetsSettingsTab: View {
                         .help("編輯常用地點")
 
                         Button(role: .destructive) {
+                            if selectedLocationID == preset.id {
+                                selectedLocationID = nil
+                            }
                             settings.locationPresets.removeAll { $0.id == preset.id }
                         } label: {
                             Image(systemName: "trash")
                         }
                         .buttonStyle(.borderless)
-                        .help("刪除常用地點")
+                        .help("刪除選取範本 (⌫ / ⌦)")
                     }
                     .padding(.vertical, 3)
+                    .tag(preset.id)
                 }
                 .onDelete { offsets in
                     settings.locationPresets.remove(atOffsets: offsets)
+                    if let selected = selectedLocationID,
+                       !settings.locationPresets.contains(where: { $0.id == selected }) {
+                        selectedLocationID = nil
+                    }
                 }
             }
             .listStyle(.bordered)
@@ -568,7 +597,7 @@ private struct PresetsSettingsTab: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
         } else {
-            List {
+            List(selection: $selectedViolationID) {
                 ForEach(settings.violationPresets) { preset in
                     HStack(alignment: .center, spacing: 10) {
                         VStack(alignment: .leading, spacing: 3) {
@@ -606,25 +635,141 @@ private struct PresetsSettingsTab: View {
                         .help("編輯違規範本")
 
                         Button(role: .destructive) {
+                            if selectedViolationID == preset.id {
+                                selectedViolationID = nil
+                            }
                             settings.violationPresets.removeAll { $0.id == preset.id }
                         } label: {
                             Image(systemName: "trash")
                         }
                         .buttonStyle(.borderless)
-                        .help("刪除違規範本")
+                        .help("刪除選取範本 (⌫ / ⌦)")
                     }
                     .padding(.vertical, 3)
+                    .tag(preset.id)
                 }
                 .onDelete { offsets in
                     settings.violationPresets.remove(atOffsets: offsets)
+                    if let selected = selectedViolationID,
+                       !settings.violationPresets.contains(where: { $0.id == selected }) {
+                        selectedViolationID = nil
+                    }
                 }
             }
             .listStyle(.bordered)
         }
     }
 
+    private func handleKeyDown(_ event: NSEvent) -> NSEvent? {
+        let disallowedModifiers: NSEvent.ModifierFlags = [.command, .option, .control]
+        if !event.modifierFlags.intersection(disallowedModifiers).isEmpty {
+            return event
+        }
+
+        // Backspace (51) or Forward Delete (117)
+        guard event.keyCode == 51 || event.keyCode == 117 else {
+            return event
+        }
+
+        switch activeSection {
+        case .locations:
+            guard let id = selectedLocationID,
+                  settings.locationPresets.contains(where: { $0.id == id }) else {
+                return event
+            }
+            settings.locationPresets.removeAll { $0.id == id }
+            selectedLocationID = nil
+            return nil
+
+        case .violations:
+            guard let id = selectedViolationID,
+                  settings.violationPresets.contains(where: { $0.id == id }) else {
+                return event
+            }
+            settings.violationPresets.removeAll { $0.id == id }
+            selectedViolationID = nil
+            return nil
+        }
+    }
+
     private func categoryTitle(for code: String) -> String {
         KaohsiungCatalog.violationCategories.first(where: { $0.code == code })?.title ?? "代碼 \(code)"
+    }
+}
+
+// MARK: - Local KeyDown Monitor for Presets (Guarded against NSTextView / WKWebView)
+
+@MainActor
+private struct PresetsKeyDownMonitor: NSViewRepresentable {
+    let isEnabled: Bool
+    let onKeyDown: @MainActor (NSEvent) -> NSEvent?
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(isEnabled: isEnabled, onKeyDown: onKeyDown)
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        context.coordinator.hostView = view
+        context.coordinator.syncMonitorState()
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.hostView = nsView
+        context.coordinator.isEnabled = isEnabled
+        context.coordinator.onKeyDown = onKeyDown
+        context.coordinator.syncMonitorState()
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        coordinator.uninstall()
+    }
+
+    @MainActor
+    final class Coordinator {
+        weak var hostView: NSView?
+        var isEnabled: Bool
+        var onKeyDown: @MainActor (NSEvent) -> NSEvent?
+        private var monitor: Any?
+
+        init(isEnabled: Bool, onKeyDown: @escaping @MainActor (NSEvent) -> NSEvent?) {
+            self.isEnabled = isEnabled
+            self.onKeyDown = onKeyDown
+        }
+
+        func syncMonitorState() {
+            if isEnabled {
+                installIfNeeded()
+            } else {
+                uninstall()
+            }
+        }
+
+        private func installIfNeeded() {
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, self.isEnabled else { return event }
+                guard let hostWindow = self.hostView?.window,
+                      hostWindow.isKeyWindow,
+                      event.window === hostWindow else {
+                    return event
+                }
+                let responder = NSApp.keyWindow?.firstResponder
+                if responder is NSTextView { return event }
+                if let view = responder as? NSView, String(describing: type(of: view)).contains("WK") {
+                    return event
+                }
+                return self.onKeyDown(event)
+            }
+        }
+
+        func uninstall() {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+        }
     }
 }
 

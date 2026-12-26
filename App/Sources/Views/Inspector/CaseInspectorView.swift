@@ -380,6 +380,8 @@ public struct CaseInspectorView: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
+                        .keyboardShortcut("m", modifiers: .command)
+                        .help("開啟地圖選點視窗 (⌘M)")
 
                         Button("改為路口") {
                             violationCase.address = LocationResolver.convertToIntersectionDraft(
@@ -389,6 +391,7 @@ public struct CaseInspectorView: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         .disabled(violationCase.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .help("將門牌地址轉換為路口草稿格式")
 
                         Spacer()
 
@@ -647,6 +650,8 @@ public struct CaseInspectorView: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .disabled(isExporting)
+                .keyboardShortcut("e", modifiers: .command)
+                .help("匯出案件檔案 (⌘E)")
 
                 if let result = lastExportResult {
                     exportResultPanel(result)
@@ -691,6 +696,8 @@ public struct CaseInspectorView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .keyboardShortcut("c", modifiers: [.command, .shift])
+                .help("一鍵複製檢舉摘要 (⇧⌘C)")
 
                 Button {
                     onRevealInFinder()
@@ -700,6 +707,7 @@ public struct CaseInspectorView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .help("在 Finder 中開啟匯出的案件資料夾")
             }
 
             Button {
@@ -713,6 +721,7 @@ public struct CaseInspectorView: View {
             .buttonStyle(.borderedProminent)
             .tint(.green)
             .controlSize(.large)
+            .help("切換至檢舉平台並準備自動填表")
         }
     }
 }

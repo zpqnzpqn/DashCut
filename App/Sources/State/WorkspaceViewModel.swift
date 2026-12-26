@@ -31,6 +31,12 @@ public enum WorkflowStep: Int, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// Currently selected item in the left media sidebar.
+public enum SidebarSelection: Equatable, Sendable {
+    case clip(UUID)
+    case frame(UUID)
+}
+
 /// Central `@MainActor` workspace state coordinator for the DashCut macOS app.
 @Observable
 @MainActor
@@ -46,6 +52,7 @@ public final class WorkspaceViewModel {
     public var clips: [VideoClip] = []
     public var capturedFrames: [CapturedFrame] = []
     public var selectedFrameID: UUID?
+    public var sidebarSelection: SidebarSelection? = nil
     public var frameHistories: [UUID: AnnotationHistory] = [:]
     public var frameImages: [UUID: NSImage] = [:]
 
@@ -148,6 +155,13 @@ public final class WorkspaceViewModel {
             let clamped = min(max(trimStart, newValue), max(0, totalDuration))
             exportOptions.trimEndSeconds = clamped
         }
+    }
+
+    public var selectedClipID: UUID? {
+        if case .clip(let id) = sidebarSelection {
+            return id
+        }
+        return nil
     }
 
     public var selectedFrame: CapturedFrame? {
@@ -279,8 +293,16 @@ public final class WorkspaceViewModel {
         }
     }
 
+    public func selectClip(_ clip: VideoClip) {
+        sidebarSelection = .clip(clip.id)
+        activeStep = .timeline
+    }
+
     public func removeClip(id: UUID) {
         clips.removeAll { $0.id == id }
+        if sidebarSelection == .clip(id) {
+            sidebarSelection = nil
+        }
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.rebuildPlayerComposition()
@@ -412,6 +434,7 @@ public final class WorkspaceViewModel {
 
     public func selectCapturedFrame(_ frame: CapturedFrame) {
         selectedFrameID = frame.id
+        sidebarSelection = .frame(frame.id)
         if frameImages[frame.id] == nil, let loaded = NSImage(contentsOf: frame.imageURL) {
             frameImages[frame.id] = loaded
         }
@@ -427,6 +450,23 @@ public final class WorkspaceViewModel {
         frameImages.removeValue(forKey: id)
         if selectedFrameID == id {
             selectedFrameID = capturedFrames.first?.id
+        }
+        if sidebarSelection == .frame(id) {
+            sidebarSelection = nil
+        }
+    }
+
+    @discardableResult
+    public func deleteSelectedSidebarItem() -> Bool {
+        switch sidebarSelection {
+        case .clip(let id):
+            removeClip(id: id)
+            return true
+        case .frame(let id):
+            removeCapturedFrame(id: id)
+            return true
+        case nil:
+            return false
         }
     }
 
@@ -624,6 +664,7 @@ public final class WorkspaceViewModel {
         clips = []
         capturedFrames = []
         selectedFrameID = nil
+        sidebarSelection = nil
         frameHistories = [:]
         frameImages = [:]
 

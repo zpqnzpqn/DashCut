@@ -37,6 +37,36 @@ struct DashCutApp: App {
                 .keyboardShortcut("z", modifiers: [.command, .shift])
                 .disabled(viewModel.activeStep != .canvas || !viewModel.canRedoSelectedFrame)
             }
+
+            CommandMenu("作業流程") {
+                Button("① 剪輯抓圖") {
+                    viewModel.activeStep = .timeline
+                }
+                .keyboardShortcut("1", modifiers: .command)
+
+                Button("② 圖片加工") {
+                    viewModel.activeStep = .canvas
+                }
+                .keyboardShortcut("2", modifiers: .command)
+
+                Button("③ 送出檢舉") {
+                    viewModel.activeStep = .portal
+                }
+                .keyboardShortcut("3", modifiers: .command)
+
+                Divider()
+
+                Button("匯出案件檔案") {
+                    viewModel.exportCurrentCase()
+                }
+                .keyboardShortcut("e", modifiers: .command)
+                .disabled(viewModel.isExporting)
+
+                Button("一鍵複製檢舉摘要") {
+                    viewModel.copySummaryToClipboard()
+                }
+                .keyboardShortcut("c", modifiers: [.command, .shift])
+            }
         }
 
         Settings {
