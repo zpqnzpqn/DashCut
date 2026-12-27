@@ -86,15 +86,11 @@ public final class CaseExporter: CaseExporting, Sendable {
             ? Int(options.maxImageSizeMB * Self.bytesPerMegabyte)
             : nil
 
-        let timestampFormatter = DateFormatter()
-        timestampFormatter.locale = Locale(identifier: "en_US_POSIX")
-        timestampFormatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-
         let frameProgressSpan: Double = clips.isEmpty ? 0.90 : 0.25
 
         for (index, frame) in frames.enumerated() {
             let timestampText: String? = frame.edits.showTimestampWatermark
-                ? timestampFormatter.string(from: frame.capturedDate ?? caseData.violationDate)
+                ? frame.edits.resolvedWatermarkText(defaultDate: frame.capturedDate ?? caseData.violationDate)
                 : nil
 
             let jpegData = try await imageRenderer.renderJPEG(

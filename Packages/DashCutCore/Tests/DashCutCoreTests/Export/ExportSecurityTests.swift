@@ -328,6 +328,164 @@ final class ExportSecurityTests: XCTestCase {
         )
         XCTAssertNil(unlimited)
     }
+
+    func testWatermarkTextResolutionAndExporterPropagation() async throws {
+        let tz = try XCTUnwrap(TimeZone(secondsFromGMT: 8 * 3600))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = tz
+
+        let defaultDate = try XCTUnwrap(
+            calendar.date(from: DateComponents(year: 2026, month: 12, day: 27, hour: 7, minute: 58, second: 13))
+        )
+
+        // 1. Default date formatting
+        let defaultEdit = ImageEditState(showTimestampWatermark: true)
+        XCTAssertEqual(
+            defaultEdit.resolvedWatermarkText(defaultDate: defaultDate, timeZone: tz),
+            "2026-12-27 07:58:13"
+        )
+
+        // 2. Shifted customWatermarkDate (±seconds)
+        let shiftedMinus = ImageEditState(
+            showTimestampWatermark: true,
+            customWatermarkDate: defaultDate.addingTimeInterval(-10)
+        )
+        XCTAssertEqual(
+            shiftedMinus.resolvedWatermarkText(defaultDate: defaultDate, timeZone: tz),
+            "2026-12-27 07:58:03"
+        )
+
+        let shiftedPlus = ImageEditState(
+            showTimestampWatermark: true,
+            customWatermarkDate: defaultDate.addingTimeInterval(1)
+        )
+        XCTAssertEqual(
+            shiftedPlus.resolvedWatermarkText(defaultDate: defaultDate, timeZone: tz),
+            "2026-12-27 07:58:14"
+        )
+
+        // 3. customWatermarkText override (trimmed) takes precedence over customWatermarkDate
+        let customTextEdit = ImageEditState(
+            showTimestampWatermark: true,
+            customWatermarkDate: defaultDate.addingTimeInterval(10),
+            customWatermarkText: "  2026-12-27 07:59:00 (校準)  "
+        )
+        XCTAssertEqual(
+            customTextEdit.resolvedWatermarkText(defaultDate: defaultDate, timeZone: tz),
+            "2026-12-27 07:59:00 (校準)"
+        )
+
+        // Whitespace-only customWatermarkText falls back to customWatermarkDate ?? defaultDate
+        let whitespaceTextEdit = ImageEditState(
+            showTimestampWatermark: true,
+            customWatermarkDate: defaultDate.addingTimeInterval(5),
+            customWatermarkText: "   "
+        )
+        XCTAssertEqual(
+            whitespaceTextEdit.resolvedWatermarkText(defaultDate: defaultDate, timeZone: tz),
+            "2026-12-27 07:58:18"
+        )
+
+        // 4. Backward-compatible JSON decoding without customWatermarkDate / customWatermarkText
+        let legacyJSON = """
+        {
+          "callouts": [],
+          "shapes": [],
+          "mosaics": [],
+          "showTimestampWatermark": true
+        }
+        """
+        let decodedLegacy = try JSONDecoder().decode(ImageEditState.self, from: Data(legacyJSON.utf8))
+        XCTAssertTrue(decodedLegacy.showTimestampWatermark)
+        XCTAssertNil(decodedLegacy.customWatermarkDate)
+        XCTAssertNil(decodedLegacy.customWatermarkText)
+
+        // 5. CaseExporter passes customized watermark text to ImageRendering.renderJPEG
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory
+            .appendingPathComponent("DashCutWatermarkExportTests-\(UUID().uuidString)", isDirectory: true)
+        let sourceDir = tempRoot.appendingPathComponent("sources", isDirectory: true)
+        let outputRoot = tempRoot.appendingPathComponent("exports", isDirectory: true)
+        try fm.createDirectory(at: sourceDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let img1URL = sourceDir.appendingPathComponent("f1.png")
+        let img2URL = sourceDir.appendingPathComponent("f2.png")
+        let img3URL = sourceDir.appendingPathComponent("f3.png")
+        try Data("PNG1".utf8).write(to: img1URL)
+        try Data("PNG2".utf8).write(to: img2URL)
+        try Data("PNG3".utf8).write(to: img3URL)
+
+        let clipID = UUID()
+        let shiftedDate = defaultDate.addingTimeInterval(-3)
+        let frameWithShiftedDate = CapturedFrame(
+            timestampSeconds: 1.0,
+            sourceClipID: clipID,
+            capturedDate: defaultDate,
+            imageURL: img1URL,
+            pixelWidth: 1920,
+            pixelHeight: 1080,
+            edits: ImageEditState(
+                showTimestampWatermark: true,
+                customWatermarkDate: shiftedDate
+            )
+        )
+        let frameWithCustomText = CapturedFrame(
+            timestampSeconds: 2.0,
+            sourceClipID: clipID,
+            capturedDate: defaultDate,
+            imageURL: img2URL,
+            pixelWidth: 1920,
+            pixelHeight: 1080,
+            edits: ImageEditState(
+                showTimestampWatermark: true,
+                customWatermarkDate: shiftedDate,
+                customWatermarkText: "2026-12-27 08:00:01"
+            )
+        )
+        let frameWatermarkOff = CapturedFrame(
+            timestampSeconds: 3.0,
+            sourceClipID: clipID,
+            capturedDate: defaultDate,
+            imageURL: img3URL,
+            pixelWidth: 1920,
+            pixelHeight: 1080,
+            edits: ImageEditState(
+                showTimestampWatermark: false,
+                customWatermarkText: "SHOULD_NOT_APPEAR"
+            )
+        )
+
+        let eventLog = EventRecorder()
+        let mockRenderer = MockImageRenderer(payloadSizes: [10_000, 10_000, 10_000], eventLog: eventLog)
+        let mockVideoEngine = MockVideoEngine(outputByteCount: 0, eventLog: eventLog)
+        let exporter = CaseExporter(videoEngine: mockVideoEngine, imageRenderer: mockRenderer)
+
+        let caseData = ViolationCase(
+            licensePlate: "ABC-1234",
+            violationDate: defaultDate
+        )
+
+        _ = try await exporter.exportCase(
+            clips: [],
+            frames: [frameWithShiftedDate, frameWithCustomText, frameWatermarkOff],
+            caseData: caseData,
+            options: ExportOptions(),
+            portal: nil,
+            outputRootURL: outputRoot,
+            onProgress: nil
+        )
+
+        let expectedShiftedString = ImageEditState(
+            showTimestampWatermark: true,
+            customWatermarkDate: shiftedDate
+        ).resolvedWatermarkText(defaultDate: defaultDate)
+
+        XCTAssertEqual(
+            mockRenderer.recordedTimestampTexts,
+            [expectedShiftedString, "2026-12-27 08:00:01", nil]
+        )
+    }
 }
 
 // MARK: - Test Doubles
@@ -347,7 +505,12 @@ private final class EventRecorder: Sendable {
 private final class MockImageRenderer: ImageRendering, Sendable {
     private let payloadSizes: [Int]
     private let callIndex = OSAllocatedUnfairLock<Int>(initialState: 0)
+    private let timestampTexts = OSAllocatedUnfairLock<[String?]>(initialState: [])
     private let eventLog: EventRecorder
+
+    var recordedTimestampTexts: [String?] {
+        timestampTexts.withLock { $0 }
+    }
 
     init(payloadSizes: [Int], eventLog: EventRecorder) {
         self.payloadSizes = payloadSizes
@@ -365,6 +528,7 @@ private final class MockImageRenderer: ImageRendering, Sendable {
             current += 1
             return value
         }
+        timestampTexts.withLock { $0.append(timestampText) }
         eventLog.record("renderJPEG:\(idx)")
         let size = idx < payloadSizes.count ? payloadSizes[idx] : 1024
         return Data(repeating: 0xFF, count: size)

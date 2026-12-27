@@ -214,6 +214,7 @@ struct MainWorkspaceView: View {
                 canUndo: viewModel.canUndoSelectedFrame,
                 canRedo: viewModel.canRedoSelectedFrame,
                 timestampPreviewText: viewModel.selectedFrameTimestampPreviewText,
+                defaultTimestampDate: viewModel.selectedFrame?.capturedDate ?? viewModel.violationCase.violationDate,
                 onCommitEdit: { newState in
                     viewModel.commitFrameEdit(newState)
                 },

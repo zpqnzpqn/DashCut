@@ -12,6 +12,7 @@ public struct AnnotationCanvasView: View {
     public let canUndo: Bool
     public let canRedo: Bool
     public let timestampPreviewText: String?
+    public let defaultTimestampDate: Date?
     public let onCommitEdit: (ImageEditState) -> Void
     public let onUndo: () -> Void
     public let onRedo: () -> Void
@@ -39,6 +40,7 @@ public struct AnnotationCanvasView: View {
         canUndo: Bool,
         canRedo: Bool,
         timestampPreviewText: String? = nil,
+        defaultTimestampDate: Date? = nil,
         onCommitEdit: @escaping (ImageEditState) -> Void,
         onUndo: @escaping () -> Void,
         onRedo: @escaping () -> Void
@@ -49,6 +51,7 @@ public struct AnnotationCanvasView: View {
         self.canUndo = canUndo
         self.canRedo = canRedo
         self.timestampPreviewText = timestampPreviewText
+        self.defaultTimestampDate = defaultTimestampDate
         self.onCommitEdit = onCommitEdit
         self.onUndo = onUndo
         self.onRedo = onRedo
@@ -57,6 +60,11 @@ public struct AnnotationCanvasView: View {
     public var body: some View {
         VStack(spacing: 0) {
             topToolbar
+
+            if sourceImage != nil && editState.showTimestampWatermark {
+                watermarkEditorBar
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
 
             if isPlacingCallout {
                 calloutPlacementBanner
@@ -232,6 +240,117 @@ public struct AnnotationCanvasView: View {
                 .fill(Color(nsColor: .separatorColor))
                 .frame(height: 1)
         }
+    }
+
+    // MARK: - Timestamp Watermark Editor Bar
+
+    private var watermarkEditorBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                Label("時間浮水印", systemImage: "clock")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+
+                DatePicker(
+                    "",
+                    selection: watermarkDateBinding,
+                    displayedComponents: [.date, .hourAndMinute]
+                )
+                .labelsHidden()
+                .datePickerStyle(.field)
+                .controlSize(.small)
+                .help("調整時間浮水印日期與時分")
+
+                HStack(spacing: 3) {
+                    watermarkOffsetButton(title: "-10s", seconds: -10)
+                    watermarkOffsetButton(title: "-1s", seconds: -1)
+                    watermarkOffsetButton(title: "+1s", seconds: 1)
+                    watermarkOffsetButton(title: "+10s", seconds: 10)
+                }
+
+                Divider()
+                    .frame(height: 16)
+
+                TextField(
+                    formattedWatermarkDate(effectiveWatermarkDate),
+                    text: watermarkTextBinding
+                )
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+                .font(.system(size: 12, design: .monospaced))
+                .frame(width: 185)
+                .help("直接修正顯示文字，例：2026-12-27 07:58:13")
+                .onSubmit {
+                    onCommitEdit(editState)
+                }
+
+                Button("重設時間") {
+                    resetWatermarkCustomization()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(editState.customWatermarkDate == nil && editState.customWatermarkText == nil)
+                .help("重設為原始擷取時間")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+        }
+        .background(Self.inspectorBackground)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color(nsColor: .separatorColor))
+                .frame(height: 1)
+        }
+    }
+
+    private func watermarkOffsetButton(title: String, seconds: TimeInterval) -> some View {
+        Button(title) {
+            shiftWatermarkDate(by: seconds)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .font(.system(size: 11, weight: .medium).monospacedDigit())
+        .help("微調時間 \(title)")
+    }
+
+    private var watermarkDateBinding: Binding<Date> {
+        Binding(
+            get: { effectiveWatermarkDate },
+            set: { newDate in
+                editState.customWatermarkDate = newDate
+                editState.customWatermarkText = nil
+                onCommitEdit(editState)
+            }
+        )
+    }
+
+    private var watermarkTextBinding: Binding<String> {
+        Binding(
+            get: { editState.customWatermarkText ?? "" },
+            set: { newValue in
+                editState.customWatermarkText = newValue.isEmpty ? nil : newValue
+                onCommitEdit(editState)
+            }
+        )
+    }
+
+    private func shiftWatermarkDate(by seconds: TimeInterval) {
+        let updatedDate = effectiveWatermarkDate.addingTimeInterval(seconds)
+        editState.customWatermarkDate = updatedDate
+        editState.customWatermarkText = nil
+        onCommitEdit(editState)
+    }
+
+    private func resetWatermarkCustomization() {
+        guard editState.customWatermarkDate != nil || editState.customWatermarkText != nil else { return }
+        editState.customWatermarkDate = nil
+        editState.customWatermarkText = nil
+        onCommitEdit(editState)
+    }
+
+    private func formattedWatermarkDate(_ date: Date) -> String {
+        let state = ImageEditState(customWatermarkDate: date)
+        return state.resolvedWatermarkText(defaultDate: date)
     }
 
     // MARK: - Callout Placement Banner
@@ -1591,7 +1710,22 @@ public struct AnnotationCanvasView: View {
         return image.cgImage(forProposedRect: &proposedRect, context: nil, hints: nil)
     }
 
+    private var effectiveDefaultDate: Date {
+        defaultTimestampDate ?? frame?.capturedDate ?? Date()
+    }
+
+    private var effectiveWatermarkDate: Date {
+        editState.customWatermarkDate ?? effectiveDefaultDate
+    }
+
     private var resolvedTimestampText: String? {
+        if let custom = editState.customWatermarkText?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !custom.isEmpty {
+            return custom
+        }
+        if editState.customWatermarkDate != nil || defaultTimestampDate != nil || frame?.capturedDate != nil {
+            return editState.resolvedWatermarkText(defaultDate: effectiveDefaultDate)
+        }
         if let text = timestampPreviewText?.trimmingCharacters(in: .whitespacesAndNewlines),
            !text.isEmpty {
             return text
@@ -1737,9 +1871,18 @@ private struct AnnotationKeyDownMonitor: NSViewRepresentable {
                     return event
                 }
                 let responder = NSApp.keyWindow?.firstResponder
-                if responder is NSTextView { return event }
-                if let view = responder as? NSView, String(describing: type(of: view)).contains("WK") {
+                if responder is NSTextView || responder is NSTextField || responder is NSDatePicker {
                     return event
+                }
+                if let view = responder as? NSView {
+                    var current: NSView? = view
+                    while let candidate = current {
+                        if candidate is NSDatePicker || candidate is NSTextView
+                            || String(describing: type(of: candidate)).contains("WK") {
+                            return event
+                        }
+                        current = candidate.superview
+                    }
                 }
                 return self.onKeyDown(event)
             }

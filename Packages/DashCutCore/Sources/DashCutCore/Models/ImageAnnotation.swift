@@ -174,25 +174,65 @@ public struct ImageEditState: Codable, Sendable, Equatable, Hashable {
     public var shapes: [ShapeAnnotation]
     public var mosaics: [MosaicRect]
     public var showTimestampWatermark: Bool
+    public var customWatermarkDate: Date?
+    public var customWatermarkText: String?
 
     public static let empty = ImageEditState()
+
+    private enum CodingKeys: String, CodingKey {
+        case cropRect
+        case callouts
+        case shapes
+        case mosaics
+        case showTimestampWatermark
+        case customWatermarkDate
+        case customWatermarkText
+    }
 
     public init(
         cropRect: NormalizedRect? = nil,
         callouts: [MagnifierCallout] = [],
         shapes: [ShapeAnnotation] = [],
         mosaics: [MosaicRect] = [],
-        showTimestampWatermark: Bool = false
+        showTimestampWatermark: Bool = false,
+        customWatermarkDate: Date? = nil,
+        customWatermarkText: String? = nil
     ) {
         self.cropRect = cropRect
         self.callouts = callouts
         self.shapes = shapes
         self.mosaics = mosaics
         self.showTimestampWatermark = showTimestampWatermark
+        self.customWatermarkDate = customWatermarkDate
+        self.customWatermarkText = customWatermarkText
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.cropRect = try container.decodeIfPresent(NormalizedRect.self, forKey: .cropRect)
+        self.callouts = try container.decodeIfPresent([MagnifierCallout].self, forKey: .callouts) ?? []
+        self.shapes = try container.decodeIfPresent([ShapeAnnotation].self, forKey: .shapes) ?? []
+        self.mosaics = try container.decodeIfPresent([MosaicRect].self, forKey: .mosaics) ?? []
+        self.showTimestampWatermark = try container.decodeIfPresent(Bool.self, forKey: .showTimestampWatermark) ?? false
+        self.customWatermarkDate = try container.decodeIfPresent(Date.self, forKey: .customWatermarkDate)
+        self.customWatermarkText = try container.decodeIfPresent(String.self, forKey: .customWatermarkText)
     }
 
     public var hasEdits: Bool {
         cropRect != nil || !callouts.isEmpty || !shapes.isEmpty || !mosaics.isEmpty || showTimestampWatermark
+    }
+
+    /// Resolves the final timestamp watermark string for preview and JPEG export.
+    public func resolvedWatermarkText(defaultDate: Date, timeZone: TimeZone = .current) -> String {
+        if let customText = customWatermarkText?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !customText.isEmpty {
+            return customText
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return formatter.string(from: customWatermarkDate ?? defaultDate)
     }
 }
 
